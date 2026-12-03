@@ -1,7 +1,7 @@
 import { App, Stack } from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { Queue } from 'aws-cdk-lib/aws-sqs';
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../lib/config';
 import { ApiStack } from '../lib/stacks/api-stack';
 import { DataStack } from '../lib/stacks/data-stack';
@@ -139,5 +139,25 @@ describe('ApiStack', () => {
       Protocol: 'email',
       Endpoint: 'alerts@example.com',
     });
+  });
+});
+
+describe('ApiStack route throttles', () => {
+  it('updates the stage only after every route its RouteSettings names exists', () => {
+    const template = synthesize();
+    const stages = template.findResources('AWS::ApiGatewayV2::Stage') as Record<
+      string,
+      { DependsOn?: string[]; Properties: { RouteSettings?: Record<string, unknown> } }
+    >;
+    const routes = template.findResources('AWS::ApiGatewayV2::Route') as Record<
+      string,
+      { Properties: { RouteKey: string } }
+    >;
+    const idOf = new Map(
+      Object.entries(routes).map(([id, route]) => [route.Properties.RouteKey, id]),
+    );
+    for (const stage of Object.values(stages))
+      for (const key of Object.keys(stage.Properties.RouteSettings ?? {}))
+        expect(stage.DependsOn ?? []).toContain(idOf.get(key));
   });
 });

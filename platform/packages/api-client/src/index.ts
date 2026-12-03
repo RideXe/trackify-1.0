@@ -22,6 +22,28 @@ export {
   type VehicleType,
 } from '@trackify/domain/vehicle';
 
+export {
+  effectiveModules,
+  hasModule,
+  industries,
+  modules,
+  type Industry,
+  type Module,
+} from '@trackify/domain/industry';
+import type { Industry, Module } from '@trackify/domain/industry';
+
+/** Who is signed in, and what their organisation can use. */
+export interface Membership {
+  tenantId: string;
+  userId: string;
+  role: string;
+  email?: string;
+  /** Empty means general. */
+  industries: Industry[];
+  /** Effective modules: the dashboard hides what is not listed; the API refuses it. */
+  modules: Module[];
+}
+
 export interface TrackifyConfig {
   apiUrl: string;
   awsRegion: string;
@@ -98,7 +120,158 @@ export interface Device {
   speedLimitKmh?: number;
   /** The sync interval the phone actually uses (vehicle, fleet default, plan limit). */
   effectiveTrackerIntervalSeconds?: number;
+  /** From the vehicle's documents: false when insurance, PUC or permit has expired. */
+  roadLegal?: boolean;
+  roadLegalReasons?: DocumentType[];
+  /** Odometer readings: unset follows the vehicle type (cars and taxis ask). */
+  odometerRequired?: boolean;
   state?: DeviceState;
+}
+
+export {
+  defaultReminderRules,
+  documentApplies,
+  documentContentTypes,
+  documentTypeLabels,
+  documentTypes,
+  maxDocumentBytes,
+  type DocumentStatus,
+  type DocumentType,
+  type ReminderRules,
+} from '@trackify/domain/documents';
+import type { DocumentStatus, DocumentType, ReminderRules } from '@trackify/domain/documents';
+
+export {
+  defaultCollegeRules,
+  eveningFromMorning,
+  isClock,
+  lateMinutes,
+  shiftBatch,
+  stopEtas,
+  studentCanSee,
+  type BusRoute,
+  type CollegeProfile,
+  type CollegeRules,
+  type Run,
+  type RunStop,
+  type Stop,
+} from '@trackify/domain/college';
+import type { BusRoute, CollegeProfile, Run } from '@trackify/domain/college';
+
+/** A student as the transport office sees them; never hashes of tokens or PINs. */
+export interface Student {
+  studentId: string;
+  name: string;
+  usn: string;
+  phone?: string;
+  department?: string;
+  year?: string;
+  passValidUntil?: string;
+  morning?: { routeId: string; stopId: string };
+  evening?: { routeId: string; stopId: string; batchId?: string };
+  consentAt?: number;
+  firstOpenedAt?: number;
+  lastOpenedAt?: number;
+  hasPin?: boolean;
+  createdAt: number;
+}
+
+/** A run with what the office screens need: bus position, ETAs, riders. */
+export type RunView = Run & {
+  busName?: string;
+  riders: number;
+  lateMin: number;
+  etas: Array<number | undefined>;
+  bus?: { latitude: number; longitude: number; updatedAt?: number; speedKmh?: number };
+};
+
+export interface VehicleDocument {
+  deviceId: string;
+  type: DocumentType;
+  number?: string;
+  issuer?: string;
+  validFrom?: string;
+  validUntil?: string;
+  lifetime?: boolean;
+  fileKey?: string;
+  fileName?: string;
+  premium?: number;
+  cover?: 'comprehensive' | 'thirdParty';
+  updatedAt: number;
+  updatedBy: string;
+  status: DocumentStatus;
+}
+
+export interface DocumentInput {
+  type: DocumentType;
+  number?: string;
+  issuer?: string;
+  validFrom?: string;
+  validUntil?: string;
+  lifetime?: boolean;
+  fileKey?: string;
+  fileName?: string;
+  premium?: number;
+  cover?: 'comprehensive' | 'thirdParty';
+  /** Save an older document over a newer one on purpose. */
+  replaceNewer?: boolean;
+}
+
+export interface DocumentFile {
+  fileId: string;
+  type: DocumentType;
+  fileKey?: string;
+  fileName?: string;
+  validFrom?: string;
+  validUntil?: string;
+  lifetime?: boolean;
+  number?: string;
+  uploadedBy: string;
+  uploadedAt: number;
+}
+
+export interface ServiceRecord {
+  serviceId: string;
+  date: string;
+  odometerKm?: number;
+  work: string;
+  garage?: string;
+  cost?: number;
+  invoiceKey?: string;
+  invoiceName?: string;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface ServicePlan {
+  nextDueDate?: string;
+  nextDueKm?: number;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface VehicleDocuments {
+  today: string;
+  applies: DocumentType[];
+  documents: VehicleDocument[];
+  servicePlan?: ServicePlan;
+  services: ServiceRecord[];
+  roadLegal: boolean;
+  reasons: DocumentType[];
+}
+
+export interface FleetDocuments {
+  today: string;
+  types: DocumentType[];
+  vehicles: Array<{
+    deviceId: string;
+    name?: string;
+    vehicleType: VehicleType;
+    applies: DocumentType[];
+    documents: VehicleDocument[];
+    roadLegal: boolean;
+    reasons: DocumentType[];
+  }>;
 }
 
 export interface Organisation {
@@ -111,6 +284,10 @@ export interface Organisation {
   trackerIntervalSeconds?: number;
   /** Set by the platform operator; the server fills in the default plan. */
   plan?: SubscriptionPlan;
+  /** Set by the platform owner; empty means general. */
+  industries?: Industry[];
+  /** Effective modules, worked out by the server. */
+  modules?: Module[];
   /** The fastest interval the plan allows. */
   fastestTrackerIntervalSeconds?: number;
 }
@@ -199,7 +376,52 @@ export interface FleetTrip {
   startLongitude: number;
   endLatitude: number;
   endLongitude: number;
+  startAddress?: string;
+  endAddress?: string;
+  /** The trip's data looks wrong (GPS jumps, a gap, impossible speed); see reviewReasons. */
+  needsReview: boolean;
+  reviewReasons: TripReviewReason[];
+  /** Set once someone in the office has checked it. */
+  reviewedAt?: number;
+  reviewedBy?: string;
+  reviewNote?: string;
 }
+
+export type TripReviewReason = 'gpsJumps' | 'trackingGap' | 'impossibleSpeed' | 'phoneLeftVehicle';
+
+export type DutyTripReviewReason = 'kmMismatch' | 'endMissing' | 'photoMissing' | 'clockAdjusted';
+
+/** A duty trip from Start trip to End trip with odometer readings (module `odometer`). */
+export interface DutyTrip {
+  deviceId: string;
+  deviceName?: string;
+  clientId: string;
+  status: 'open' | 'completed' | 'endMissing';
+  startTime: number;
+  startKm: number;
+  startPhotoKey?: string;
+  endTime?: number;
+  endKm?: number;
+  endPhotoKey?: string;
+  odometerKm?: number;
+  trackedKm?: number;
+  gapKm?: number;
+  gapPct?: number;
+  kmMismatch?: boolean;
+  reviewReasons: DutyTripReviewReason[];
+  billedKmSource?: 'tracked' | 'odometer';
+  billedBy?: string;
+  driverName?: string;
+  corrections?: Array<{
+    field: 'startKm' | 'endKm';
+    from: number;
+    to: number;
+    by: string;
+    at: number;
+    reason: string;
+  }>;
+}
+export type TripStatusFilter = 'needsReview' | 'reviewed';
 
 /** A driver entry as the dashboard reads it; photoUrl is a link that expires in 15 minutes. */
 export type ActivityItem = ActivityEntry & { photoUrl?: string };
@@ -218,6 +440,8 @@ export interface DeviceChanges {
   pauseLimitMinutes?: number;
   /** km/h, 5 to 300; null removes the limit. */
   speedLimitKmh?: number | null;
+  /** Ask for odometer readings (module `odometer`); null follows the vehicle type. */
+  odometerRequired?: boolean | null;
 }
 
 /** A person who drives the tenant's vehicles; every detail is admin-entered. */
@@ -327,7 +551,7 @@ export class TrackifyClient {
   ) {}
 
   me() {
-    return this.request<{ tenantId: string; userId: string; role: string; email?: string }>('/me');
+    return this.request<Membership>('/me');
   }
   devices() {
     return this.request<{ items: Device[] }>('/devices');
@@ -394,10 +618,230 @@ export class TrackifyClient {
    * Completed trips across the fleet (or one vehicle), newest first. At most 31 days per call;
    * `truncated` means a vehicle had more trips than one call returns.
    */
-  fleetTrips(from: number, to: number, deviceId?: string) {
+  fleetTrips(from: number, to: number, deviceId?: string, status?: TripStatusFilter) {
     const query = new URLSearchParams({ from: String(from), to: String(to) });
     if (deviceId) query.set('deviceId', deviceId);
+    if (status) query.set('status', status);
     return this.request<{ items: FleetTrip[]; truncated: boolean }>(`/trips?${query}`);
+  }
+  /** Every vehicle's documents with status (module `documents`). */
+  fleetDocuments() {
+    return this.request<FleetDocuments>('/documents');
+  }
+  vehicleDocuments(deviceId: string) {
+    return this.request<VehicleDocuments>(`/devices/${encodeURIComponent(deviceId)}/documents`);
+  }
+  /** Uploads a document or invoice file and returns its key for saving. Admins only. */
+  async uploadVehicleFile(deviceId: string, file: File) {
+    const target = await this.request<{ fileKey: string; uploadUrl: string }>(
+      `/devices/${encodeURIComponent(deviceId)}/documents/upload-url`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ contentType: file.type, size: file.size }),
+      },
+    );
+    const uploaded = await fetch(target.uploadUrl, {
+      method: 'PUT',
+      headers: { 'content-type': file.type },
+      body: file,
+    });
+    if (!uploaded.ok) throw new Error('The file could not be uploaded. Try again.');
+    return target.fileKey;
+  }
+  saveDocument(deviceId: string, input: DocumentInput) {
+    return this.request<VehicleDocument>(`/devices/${encodeURIComponent(deviceId)}/documents`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+  deleteDocument(deviceId: string, type: DocumentType) {
+    return this.request<void>(
+      `/devices/${encodeURIComponent(deviceId)}/documents/${encodeURIComponent(type)}`,
+      { method: 'DELETE' },
+    );
+  }
+  documentHistory(deviceId: string, type: DocumentType) {
+    return this.request<{ items: DocumentFile[] }>(
+      `/devices/${encodeURIComponent(deviceId)}/documents/${encodeURIComponent(type)}/history`,
+    );
+  }
+  /** A 5-minute link to view a stored document or invoice. */
+  vehicleFileUrl(deviceId: string, key: string, name?: string) {
+    const query = new URLSearchParams({ key });
+    if (name) query.set('name', name);
+    return this.request<{ url: string }>(`/devices/${encodeURIComponent(deviceId)}/files?${query}`);
+  }
+  addService(
+    deviceId: string,
+    input: Omit<ServiceRecord, 'serviceId' | 'createdBy' | 'createdAt'>,
+  ) {
+    return this.request<ServiceRecord>(`/devices/${encodeURIComponent(deviceId)}/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  }
+  saveServicePlan(deviceId: string, plan: { nextDueDate?: string; nextDueKm?: number }) {
+    return this.request<ServicePlan>(`/devices/${encodeURIComponent(deviceId)}/service-plan`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(plan),
+    });
+  }
+  reminderRules() {
+    return this.request<ReminderRules>('/settings/reminders');
+  }
+  saveReminderRules(rules: Partial<ReminderRules>) {
+    return this.request<ReminderRules>('/settings/reminders', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(rules),
+    });
+  }
+  /** College transport (module `collegeTransport`). */
+  college() {
+    return this.request<CollegeProfile | null>('/college');
+  }
+  saveCollege(college: CollegeProfile) {
+    return this.json<CollegeProfile>('/college', 'PUT', college);
+  }
+  busRoutes() {
+    return this.request<{ items: BusRoute[] }>('/bus-routes');
+  }
+  /** Creates a route when it has no id yet, otherwise replaces it. */
+  saveBusRoute(route: Omit<BusRoute, 'routeId'> & { routeId?: string }) {
+    return route.routeId
+      ? this.json<BusRoute>(`/bus-routes/${encodeURIComponent(route.routeId)}`, 'PUT', route)
+      : this.json<BusRoute>('/bus-routes', 'POST', route);
+  }
+  deleteBusRoute(routeId: string) {
+    return this.request<void>(`/bus-routes/${encodeURIComponent(routeId)}`, { method: 'DELETE' });
+  }
+  eveningFromMorning(routeId: string) {
+    return this.json<BusRoute>(
+      `/bus-routes/${encodeURIComponent(routeId)}/evening-from-morning`,
+      'POST',
+      {},
+    );
+  }
+  students() {
+    return this.request<{ items: Student[] }>('/students');
+  }
+  addStudent(student: Partial<Student>) {
+    return this.json<Student>('/students', 'POST', student);
+  }
+  updateStudent(studentId: string, changes: Partial<Student>) {
+    return this.json<Student>(`/students/${encodeURIComponent(studentId)}`, 'PATCH', changes);
+  }
+  deleteStudent(studentId: string) {
+    return this.request<void>(`/students/${encodeURIComponent(studentId)}`, { method: 'DELETE' });
+  }
+  /** A 4-digit code for a student without a phone number. */
+  setStudentPin(studentId: string, pin: string) {
+    return this.json<void>(`/students/${encodeURIComponent(studentId)}/pin`, 'POST', { pin });
+  }
+  importStudents(csv: string, dryRun: boolean) {
+    return this.json<{
+      ready?: number;
+      added?: number;
+      alreadyListed?: number;
+      errors: Array<{ line: number; message: string }>;
+    }>(`/students/import${dryRun ? '?dryRun=true' : ''}`, 'POST', { csv });
+  }
+  runs(date?: string) {
+    return this.request<{ date: string; items: RunView[] }>(
+      `/runs${date ? `?date=${encodeURIComponent(date)}` : ''}`,
+    );
+  }
+  run(runId: string) {
+    return this.request<RunView>(`/runs/${encodeURIComponent(runId)}`);
+  }
+  /** Dispatchers and administrators: spare bus, notice to students, cancel, end. */
+  runAction(
+    runId: string,
+    action: 'spare' | 'notice' | 'cancel' | 'end',
+    body: Record<string, unknown> = {},
+  ) {
+    return this.json<Run>(`/runs/${encodeURIComponent(runId)}/${action}`, 'POST', body);
+  }
+  /** The link the bus's student QR code opens (module `studentAccess`). */
+  busQr(deviceId: string) {
+    return this.request<{ link: string; version: number }>(
+      `/devices/${encodeURIComponent(deviceId)}/bus-qr`,
+    );
+  }
+  rotateBusQr(deviceId: string) {
+    return this.json<{ link: string; version: number }>(
+      `/devices/${encodeURIComponent(deviceId)}/bus-qr/rotate`,
+      'POST',
+      {},
+    );
+  }
+  private json<T>(path: string, method: string, body: unknown) {
+    return this.request<T>(path, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  }
+  /** Duty trips with odometer readings (module `odometer`); at most 62 days per call. */
+  odometerTrips(from: number, to: number, deviceId?: string) {
+    const query = new URLSearchParams({ from: String(from), to: String(to) });
+    if (deviceId) query.set('deviceId', deviceId);
+    return this.request<{ items: DutyTrip[]; truncated: boolean }>(`/odometer-trips?${query}`);
+  }
+  private dutyTripPath(trip: Pick<DutyTrip, 'deviceId' | 'startTime' | 'clientId'>) {
+    return `/odometer-trips/${encodeURIComponent(trip.deviceId)}/${trip.startTime}/${encodeURIComponent(trip.clientId)}`;
+  }
+  /** 15-minute links to the start and end odometer photos. */
+  odometerPhotos(trip: Pick<DutyTrip, 'deviceId' | 'startTime' | 'clientId'>) {
+    return this.request<{ start?: string; end?: string }>(`${this.dutyTripPath(trip)}/photos`);
+  }
+  /** Admins: which km goes on the trip sheet. */
+  setBilledKm(
+    trip: Pick<DutyTrip, 'deviceId' | 'startTime' | 'clientId'>,
+    source: 'tracked' | 'odometer',
+  ) {
+    return this.request<DutyTrip>(`${this.dutyTripPath(trip)}/billing`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source }),
+    });
+  }
+  /** Admins: fix a mistyped reading; the original stays in the trip's corrections. */
+  correctReading(
+    trip: Pick<DutyTrip, 'deviceId' | 'startTime' | 'clientId'>,
+    field: 'startKm' | 'endKm',
+    value: number,
+    reason: string,
+  ) {
+    return this.request<DutyTrip>(`${this.dutyTripPath(trip)}/correct`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ field, value, reason }),
+    });
+  }
+  /** Admins: a new baseline after the odometer is replaced or rolls over. */
+  resetOdometer(deviceId: string, readingKm: number, reason: string) {
+    return this.request<{ lastEndReadingKm: number }>(
+      `/devices/${encodeURIComponent(deviceId)}/odometer-reset`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ readingKm, reason }),
+      },
+    );
+  }
+  /** Dispatchers and administrators: marks a trip checked, with an optional note. */
+  reviewTrip(trip: Pick<FleetTrip, 'deviceId' | 'startTime' | 'tripId'>, note?: string) {
+    const path = `/trips/${encodeURIComponent(trip.deviceId)}/${trip.startTime}/${encodeURIComponent(trip.tripId)}/review`;
+    return this.request<FleetTrip>(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(note?.trim() ? { note: note.trim() } : {}),
+    });
   }
   /** The most recent alerts, newest first, open and acknowledged alike. */
   alerts() {

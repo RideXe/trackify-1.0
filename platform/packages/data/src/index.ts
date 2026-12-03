@@ -17,3 +17,6 @@ export * from './report-store';
 export * from './share-store';
 export * from './audit-store';
 export * from './announcement-store';
+export * from './document-store';
+export * from './odometer-store';
+export * from './college-store';

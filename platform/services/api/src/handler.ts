@@ -7,6 +7,9 @@ import {
   DynamoAdminStore,
   DynamoAnnouncementStore,
   DynamoAuditStore,
+  DynamoCollegeStore,
+  DynamoDocumentStore,
+  DynamoOdometerStore,
   DynamoShareStore,
   type AuditEntry,
   DynamoNotificationStore,
@@ -23,6 +26,7 @@ import {
   defaultSubscriptionPlan,
   defaultVehicleType,
   calendarDay,
+  effectiveModules,
   effectiveTrackerInterval,
   fastestIntervalFor,
   isFuelType,
@@ -54,6 +58,8 @@ import {
   type PhotoStore,
   driverAppFileFromEnv,
   type DriverAppFile,
+  vehicleFileStoreFromEnv,
+  type VehicleFileStore,
 } from './aws';
 import { geocoderFromEnv, type Geocoder } from '@trackify/geocoder';
 import { isTrackerProtocol } from '@trackify/protocols/ports';
@@ -79,6 +85,10 @@ import {
   response,
   text,
 } from './http';
+import { createModuleCheck } from './modules';
+import { createDocumentRoutes, type DocumentData } from './document-routes';
+import { createOdometerRoutes, type OdometerData } from './odometer-routes';
+import { createCollegeRoutes, type CollegeData } from './college-routes';
 
 interface FleetStore {
   membership(subject: string): Promise<Membership | undefined>;
@@ -129,6 +139,35 @@ interface FleetStore {
     to: number,
     limit: number,
   ): Promise<unknown[] | undefined>;
+  deviceState(tenantId: string, deviceId: string): Promise<unknown>;
+  /** Every position in a window, oldest first (odometer duty trips). */
+  positionsWindow(
+    tenantId: string,
+    deviceId: string,
+    from: number,
+    to: number,
+  ): Promise<Array<Record<string, unknown>>>;
+  /** The road-legal flag from documents, shown on the map and to the driver. */
+  setRoadLegal(
+    tenantId: string,
+    deviceId: string,
+    value: { roadLegal: boolean; roadLegalReasons: string[] },
+  ): Promise<boolean>;
+  /** Fleet-wide trips from the month index; absent on stores without it. */
+  tenantTrips?(
+    tenantId: string,
+    from: number,
+    to: number,
+    limit: number,
+  ): Promise<{ items: Array<Record<string, unknown>>; truncated: boolean }>;
+  /** Marks a trip checked; undefined when it does not exist. */
+  reviewTrip(
+    tenantId: string,
+    deviceId: string,
+    startTime: number,
+    tripId: string,
+    review: { reviewedBy: string; reviewedAt: number; reviewNote?: string },
+  ): Promise<Record<string, unknown> | undefined>;
   dailyStats(
     tenantId: string,
     deviceId: string,
@@ -204,6 +243,8 @@ interface DeviceChanges {
   colour?: string | null;
   driverId?: string | null;
   speedLimitKmh?: number | null;
+  /** null goes back to the vehicle type's default (cars and taxis ask for readings). */
+  odometerRequired?: boolean | null;
   fuelDropThreshold?: number | null;
   fuelIncreaseThreshold?: number | null;
   accelerationThresholdMs2?: number | null;
@@ -243,6 +284,13 @@ export interface FleetAdministration {
   announcementQueue?: AnnouncementQueue;
   /** The Android driver app file and its expiring download links. */
   driverApp?: { file: DriverAppFile; links: DownloadLinks };
+  /** Vehicle documents, service and reminders (module `documents`). */
+  documents?: DocumentData;
+  /** Odometer duty trips (module `odometer`). */
+  odometer?: OdometerData;
+  /** College transport (modules `collegeTransport`, `studentAccess`). */
+  college?: CollegeData;
+  vehicleFiles?: VehicleFileStore;
 }
 
 export function createHandler(
@@ -262,9 +310,60 @@ export function createHandler(
     announcements,
     announcementQueue,
     driverApp,
+    documents,
+    vehicleFiles,
+    odometer,
+    college,
   }: FleetAdministration = {},
 ) {
   const appRoutes = driverApp && driverAppRoutes(driverApp.file, driverApp.links);
+  const moduleCheck = createModuleCheck(async (tenantId) => activity?.organisation(tenantId));
+  const documentRoutes =
+    documents &&
+    createDocumentRoutes(
+      documents,
+      {
+        getDevice: (tenantId, deviceId) => store.getDevice(tenantId, deviceId),
+        listDevices: (tenantId) => store.listDevices(tenantId),
+        sees: (membership, groupId) => sees(membership, groupId),
+        timeZone: async (tenantId) => (await activity?.organisation(tenantId))?.timeZone,
+        setRoadLegal: async (tenantId, deviceId, value) => {
+          await store.setRoadLegal(tenantId, deviceId, value);
+        },
+      },
+      vehicleFiles,
+      moduleCheck,
+    );
+  const collegeRoutes =
+    college &&
+    createCollegeRoutes(
+      college,
+      {
+        listDevices: (tenantId) => store.listDevices(tenantId),
+        getDevice: (tenantId, deviceId) => store.getDevice(tenantId, deviceId),
+        sees: (membership, groupId) => sees(membership, groupId),
+        deviceState: async (tenantId, deviceId) =>
+          (await store.deviceState(tenantId, deviceId)) as
+            | { latitude?: number; longitude?: number; lastSeenAt?: number; speedKmh?: number }
+            | undefined,
+        timeZone: async (tenantId) => (await activity?.organisation(tenantId))?.timeZone,
+      },
+      moduleCheck,
+      onboardingWebUrl,
+    );
+  const odometerRoutes =
+    odometer &&
+    createOdometerRoutes(
+      odometer,
+      {
+        listDevices: (tenantId) => store.listDevices(tenantId),
+        sees: (membership, groupId) => sees(membership, groupId),
+        positionsWindow: (tenantId, deviceId, from, to) =>
+          store.positionsWindow(tenantId, deviceId, from, to),
+      },
+      photos,
+      moduleCheck,
+    );
   const adminRoutes = admin && createAdminRoutes(admin, store, identity);
   const notificationRoutes =
     admin &&
@@ -324,14 +423,25 @@ export function createHandler(
     if (method === 'GET' && path === '/me') {
       const user = await admin?.getUser(membership.tenantId, membership.userId);
       const { phone, telegramChatId, pushoverUserKey } = user ?? {};
-      return response(200, { ...membership, phone, telegramChatId, pushoverUserKey });
+      const { industries, modules } = await moduleCheck.of(membership.tenantId);
+      return response(200, {
+        ...membership,
+        phone,
+        telegramChatId,
+        pushoverUserKey,
+        industries,
+        modules,
+      });
     }
     const adminResponse =
       (await adminRoutes?.(event, membership)) ??
       (await notificationRoutes?.(event, membership)) ??
       (await configRoutes?.(event, membership)) ??
       (await extraRoutes?.(event, membership)) ??
-      (await appRoutes?.(event, membership));
+      (await appRoutes?.(event, membership)) ??
+      (await documentRoutes?.(event, membership)) ??
+      (await odometerRoutes?.(event, membership)) ??
+      (await collegeRoutes?.(event, membership));
     if (adminResponse) return adminResponse;
     // A dispatcher or viewer limited to groups sees other groups' vehicles as not existing.
     const scopedDevice = path.match(/^\/devices\/([^/]+)\/[a-z-]+(?:\/[^/]+)?$/);
@@ -655,38 +765,96 @@ export function createHandler(
       const devices = (await store.listDevices(membership.tenantId)).filter(
         (device) => (!only || device.deviceId === only) && sees(membership, device.groupId),
       );
-      const perDevice = 1_000;
+      const toRow = (trip: Record<string, unknown>, deviceId: string, deviceName?: string) => ({
+        tripId: trip.tripId,
+        deviceId,
+        deviceName,
+        startTime: trip.startTime,
+        endTime: trip.endTime,
+        distanceM: trip.distanceM,
+        maxSpeedKmh: trip.maxSpeedKmh,
+        startLatitude: trip.startLatitude,
+        startLongitude: trip.startLongitude,
+        endLatitude: trip.endLatitude,
+        endLongitude: trip.endLongitude,
+        startAddress: trip.startAddress,
+        endAddress: trip.endAddress,
+        needsReview: trip.needsReview === true,
+        reviewReasons: Array.isArray(trip.reviewReasons) ? trip.reviewReasons : [],
+        reviewedAt: trip.reviewedAt,
+        reviewedBy: trip.reviewedBy,
+        reviewNote: trip.reviewNote,
+      });
       let truncated = false;
-      const items: Array<Record<string, unknown>> = [];
-      // A few vehicles at a time keeps a large fleet from bursting the table's read capacity.
-      for (let index = 0; index < devices.length; index += 10) {
-        const batch = devices.slice(index, index + 10);
-        const results = await Promise.all(
-          batch.map((device) =>
-            store.trips(membership.tenantId, device.deviceId, from, to, perDevice),
-          ),
-        );
-        results.forEach((trips, position) => {
-          const device = batch[position]!;
-          if ((trips?.length ?? 0) >= perDevice) truncated = true;
-          for (const trip of (trips ?? []) as Array<Record<string, unknown>>)
-            items.push({
-              tripId: trip.tripId,
-              deviceId: device.deviceId,
-              deviceName: device.name,
-              startTime: trip.startTime,
-              endTime: trip.endTime,
-              distanceM: trip.distanceM,
-              maxSpeedKmh: trip.maxSpeedKmh,
-              startLatitude: trip.startLatitude,
-              startLongitude: trip.startLongitude,
-              endLatitude: trip.endLatitude,
-              endLongitude: trip.endLongitude,
-            });
-        });
+      const items: Array<ReturnType<typeof toRow>> = [];
+      if (!only && store.tenantTrips) {
+        // The whole fleet: the month index, one query per month (no per-vehicle fan-out).
+        const names = new Map(devices.map((device) => [device.deviceId, device.name]));
+        const result = await store.tenantTrips(membership.tenantId, from, to, 5_000);
+        truncated = result.truncated;
+        for (const trip of result.items) {
+          const deviceId = String(trip.deviceId);
+          // Group-limited users only see their groups; others also see removed vehicles' trips.
+          if (limitedToGroups(membership) && !names.has(deviceId)) continue;
+          items.push(toRow(trip, deviceId, names.get(deviceId)));
+        }
+      } else {
+        const perDevice = 1_000;
+        // A few vehicles at a time keeps a large fleet from bursting the table's read capacity.
+        for (let index = 0; index < devices.length; index += 10) {
+          const batch = devices.slice(index, index + 10);
+          const results = await Promise.all(
+            batch.map((device) =>
+              store.trips(membership.tenantId, device.deviceId, from, to, perDevice),
+            ),
+          );
+          results.forEach((trips, position) => {
+            const device = batch[position]!;
+            if ((trips?.length ?? 0) >= perDevice) truncated = true;
+            for (const trip of (trips ?? []) as Array<Record<string, unknown>>)
+              items.push(toRow(trip, device.deviceId, device.name));
+          });
+        }
       }
-      items.sort((a, b) => Number(b.startTime) - Number(a.startTime));
-      return response(200, { items, truncated });
+      const status = event.queryStringParameters?.status;
+      if (status && !['needsReview', 'reviewed'].includes(status))
+        throw new InputError('status must be needsReview or reviewed');
+      const shown = items.filter((trip) =>
+        status === 'needsReview'
+          ? trip.needsReview && trip.reviewedAt === undefined
+          : status === 'reviewed'
+            ? trip.reviewedAt !== undefined
+            : true,
+      );
+      shown.sort((a, b) => Number(b.startTime) - Number(a.startTime));
+      return response(200, { items: shown, truncated });
+    }
+    const reviewMatch = path.match(/^\/trips\/([^/]+)\/(\d{1,13})\/([^/]+)\/review$/);
+    if (method === 'POST' && reviewMatch) {
+      if (membership.role === 'viewer')
+        return response(403, { message: 'dispatcher role required' });
+      const [, deviceId, startTime, tripId] = reviewMatch as unknown as [
+        string,
+        string,
+        string,
+        string,
+      ];
+      const device = await store.getDevice(membership.tenantId, deviceId);
+      if (!device || !sees(membership, device.groupId))
+        return response(404, { message: 'trip not found' });
+      const note = optionalText(jsonObject(event.body).note, 'note', 1, 500);
+      const reviewed = await store.reviewTrip(
+        membership.tenantId,
+        deviceId,
+        Number(startTime),
+        tripId,
+        {
+          reviewedBy: membership.email ?? membership.userId,
+          reviewedAt: Date.now(),
+          ...(note && { reviewNote: note }),
+        },
+      );
+      return reviewed ? response(200, reviewed) : response(404, { message: 'trip not found' });
     }
     const summaryMatch = path.match(/^\/devices\/([^/]+)\/summary$/);
     if (method === 'GET' && summaryMatch?.[1]) {
@@ -872,6 +1040,12 @@ function parseDeviceChanges(body: string | undefined): DeviceChanges {
     changes.colour = clearable(value.colour, (colour) => text(colour, 'colour', 1, 40));
   if (value.driverId !== undefined)
     changes.driverId = clearable(value.driverId, (driverId) => text(driverId, 'driverId', 1, 64));
+  if (value.odometerRequired !== undefined)
+    changes.odometerRequired = clearable(value.odometerRequired, (required) => {
+      if (typeof required !== 'boolean')
+        throw new InputError('odometerRequired must be true or false');
+      return required;
+    });
   if (value.speedLimitKmh !== undefined)
     changes.speedLimitKmh = clearable(value.speedLimitKmh, (limit) => {
       if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 5 || limit > 300)
@@ -989,6 +1163,7 @@ function withPlan(organisation: Organisation) {
   return {
     ...organisation,
     plan,
+    modules: effectiveModules(organisation),
     fastestTrackerIntervalSeconds: fastestIntervalFor(plan),
     effectiveTrackerIntervalSeconds: effectiveTrackerInterval({
       fleet: organisation.trackerIntervalSeconds,
@@ -1122,6 +1297,12 @@ export const handler = createHandler(
     audit: new DynamoAuditStore(client, requiredEnv('CORE_TABLE')),
     announcements: new DynamoAnnouncementStore(client, requiredEnv('CORE_TABLE')),
     announcementQueue: announcementQueueFromEnv(process.env.ANNOUNCEMENTS_TOPIC_ARN),
+    documents: new DynamoDocumentStore(client, requiredEnv('CORE_TABLE')),
+    odometer: new DynamoOdometerStore(client, requiredEnv('CORE_TABLE')),
+    college: new DynamoCollegeStore(client, requiredEnv('CORE_TABLE')),
+    vehicleFiles: process.env.VEHICLE_FILES_BUCKET
+      ? vehicleFileStoreFromEnv(process.env.VEHICLE_FILES_BUCKET)
+      : undefined,
     driverApp: process.env.DRIVER_APP_BUCKET
       ? {
           file: driverAppFileFromEnv(process.env.DRIVER_APP_BUCKET),

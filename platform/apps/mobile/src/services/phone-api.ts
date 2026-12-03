@@ -1,4 +1,10 @@
-import type { ActivityEntry, DutyStatus, PauseReason } from '@trackify/api-client';
+import {
+  hasModule,
+  type ActivityEntry,
+  type DutyStatus,
+  type Module,
+  type PauseReason,
+} from '@trackify/api-client';
 import type { TrackerConfig } from './storage';
 
 /** The administrator revoked this phone or removed its vehicle; it must be set up again. */
@@ -24,6 +30,17 @@ export function isRevoked(
 
 export interface PhoneSettings {
   organisation?: string;
+  /** What the organisation can use; module screens show only when listed. Old servers omit it. */
+  modules?: Module[];
+  /** College bus: its run now or next and its student QR link (module `collegeTransport`). */
+  college?: TrackerConfig['college'];
+  /** Odometer readings are asked for on this vehicle (module `odometer`). */
+  odometerRequired?: boolean;
+  lastEndReadingKm?: number;
+  openDutyTrip?: { clientId: string; startTime: number; startKm: number };
+  /** Sent only when false: insurance, PUC or permit has expired. */
+  roadLegal?: boolean;
+  roadLegalReasons?: string[];
   dispatcherPhone?: string;
   vehicleName: string;
   driverName?: string;
@@ -33,6 +50,14 @@ export interface PhoneSettings {
   dutySince?: number;
   pauseReason?: PauseReason;
   pauseUntil?: number;
+}
+
+/** Whether to show a module's screens (odometer, college runs). The server enforces it too. */
+export function phoneHasModule(
+  settings: Pick<PhoneSettings, 'modules'> | undefined,
+  module: Module,
+) {
+  return hasModule(settings?.modules, module);
 }
 
 export interface TodaySummary {

@@ -4,6 +4,8 @@ import {
   createDocumentClient,
   DynamoActivityStore,
   DynamoFleetStore,
+  DynamoOdometerStore,
+  DynamoCollegeStore,
   DynamoOnboardingStore,
   type DutyChange,
   type FleetAlert,
@@ -15,7 +17,9 @@ import {
   alertFor,
   checkItems,
   defaultPauseLimitMinutes,
+  effectiveModules,
   effectiveTrackerInterval,
+  odometerRequired,
   driverActivityTypes,
   dutyAfter,
   isOneOf,
@@ -45,6 +49,8 @@ import {
   requiredEnv,
   response,
 } from './http';
+import { collegeConfig, handlePhoneCollege, type PhoneCollegeDeps } from './phone-college';
+import { handlePhoneOdometer, type PhoneOdometerDeps } from './phone-odometer';
 
 interface PhoneDependencies {
   credentials: {
@@ -80,7 +86,13 @@ interface PhoneDependencies {
     ): Promise<ActivityEntry[]>;
     setDuty(tenantId: string, deviceId: string, duty: DutyChange): Promise<boolean>;
     createAlert(alert: Omit<FleetAlert, 'alertId' | 'status'>): Promise<FleetAlert>;
+    createSystemAlert: PhoneOdometerDeps['createSystemAlert'];
   };
+  /** College runs (module `collegeTransport`); absent on servers without it. */
+  college?: PhoneCollegeDeps;
+  /** Odometer duty trips (module `odometer`); absent on servers without it. */
+  odometer?: PhoneOdometerDeps['odometer'];
+  positionsWindow?: PhoneOdometerDeps['positionsWindow'];
   photos: PhotoStore;
   notifier?: Notifier;
   dashboardUrl: string;
@@ -105,13 +117,78 @@ export function createPhoneHandler(deps: PhoneDependencies) {
       const path = event.rawPath;
       const now = deps.now();
 
+      if (path.startsWith('/phone/runs/') && deps.college) {
+        const organisation = await deps.activity.organisation(tenantId);
+        const runResponse = await handlePhoneCollege(
+          deps.college,
+          { tenantId, device, now, modules: effectiveModules(organisation ?? {}) },
+          event,
+        );
+        if (runResponse) return runResponse;
+      }
+
+      if (path.startsWith('/phone/odometer') && deps.odometer && deps.positionsWindow) {
+        const organisation = await deps.activity.organisation(tenantId);
+        const odometerResponse = await handlePhoneOdometer(
+          {
+            odometer: deps.odometer,
+            positionsWindow: deps.positionsWindow,
+            createSystemAlert: (alert, key) => deps.activity.createSystemAlert(alert, key),
+          },
+          {
+            tenantId,
+            device,
+            driver: await assignedDriver(deps, tenantId, device.driverId),
+            photoPrefix: photoPrefix(tenantId, deviceId),
+            now,
+            modules: effectiveModules(organisation ?? {}),
+          },
+          event,
+        );
+        if (odometerResponse) return odometerResponse;
+      }
+
       if (method === 'GET' && path === '/phone/config') {
         const [organisation, driver] = await Promise.all([
           deps.activity.organisation(tenantId),
           device.driverId ? deps.fleet.getDriver(tenantId, device.driverId) : undefined,
         ]);
+        const enabled = effectiveModules(organisation ?? {});
+        const college =
+          deps.college && enabled.includes('collegeTransport')
+            ? await collegeConfig(
+                deps.college,
+                tenantId,
+                device,
+                now,
+                organisation?.timeZone ?? 'Asia/Kolkata',
+                deps.dashboardUrl,
+                enabled.includes('studentAccess'),
+              ).catch((error: unknown) => {
+                // The phone still works without its run; it asks again on the next sync.
+                console.error('college config failed', error);
+                return undefined;
+              })
+            : undefined;
         return response(200, {
+          ...(college && { college }),
           organisation: organisation?.name,
+          // The app shows module screens (odometer, college runs) only when on; the server
+          // still refuses module calls on its own.
+          modules: effectiveModules(organisation ?? {}),
+          // Start and End trip screens, with what the phone needs to check readings offline.
+          ...(effectiveModules(organisation ?? {}).includes('odometer') &&
+            odometerRequired(device) && {
+              odometerRequired: true,
+              lastEndReadingKm: device.lastEndReadingKm,
+              openDutyTrip: device.openDutyTrip,
+            }),
+          // Shown as a warning when the shift starts; it never blocks the shift.
+          ...(device.roadLegal === false &&
+            effectiveModules(organisation ?? {}).includes('documents') && {
+              roadLegal: false,
+              roadLegalReasons: device.roadLegalReasons ?? [],
+            }),
           dispatcherPhone: organisation?.dispatcherPhone,
           vehicleName: device.name,
           vehicleType: device.vehicleType,
@@ -344,21 +421,27 @@ function hash(value: string) {
 
 const client = createDocumentClient();
 const coreTable = requiredEnv('CORE_TABLE');
+const phoneFleet = new DynamoFleetStore(
+  client,
+  coreTable,
+  requiredEnv('DEVICE_STATE_TABLE'),
+  requiredEnv('POSITIONS_TABLE'),
+  {
+    events: requiredEnv('EVENTS_TABLE'),
+    trips: requiredEnv('TRIPS_TABLE'),
+    dailyStats: requiredEnv('DAILY_STATS_TABLE'),
+    commands: requiredEnv('COMMANDS_TABLE'),
+  },
+);
+
 export const handler = createPhoneHandler({
   credentials: new DynamoOnboardingStore(client, requiredEnv('ONBOARDING_TABLE')),
-  fleet: new DynamoFleetStore(
-    client,
-    coreTable,
-    requiredEnv('DEVICE_STATE_TABLE'),
-    requiredEnv('POSITIONS_TABLE'),
-    {
-      events: requiredEnv('EVENTS_TABLE'),
-      trips: requiredEnv('TRIPS_TABLE'),
-      dailyStats: requiredEnv('DAILY_STATS_TABLE'),
-      commands: requiredEnv('COMMANDS_TABLE'),
-    },
-  ),
+  fleet: phoneFleet,
   activity: new DynamoActivityStore(client, coreTable),
+  odometer: new DynamoOdometerStore(client, coreTable),
+  college: new DynamoCollegeStore(client, coreTable),
+  positionsWindow: (tenantId, deviceId, from, to) =>
+    phoneFleet.positionsWindow(tenantId, deviceId, from, to),
   photos: photoStoreFromEnv(requiredEnv('PHOTOS_BUCKET')),
   notifier: process.env.ALERTS_TOPIC_ARN
     ? notifierFromEnv(process.env.ALERTS_TOPIC_ARN)

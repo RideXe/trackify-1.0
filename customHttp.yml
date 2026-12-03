@@ -27,7 +27,7 @@ applications:
               style-src 'self' 'unsafe-inline';
               img-src 'self' data: blob: https://tiles.openfreemap.org https://*.s3.ap-south-1.amazonaws.com https://*.s3.amazonaws.com;
               font-src 'self' data:;
-              connect-src 'self' https://*.execute-api.ap-south-1.amazonaws.com https://*.appsync-api.ap-south-1.amazonaws.com wss://*.appsync-realtime-api.ap-south-1.amazonaws.com https://cognito-idp.ap-south-1.amazonaws.com https://tiles.openfreemap.org;
+              connect-src 'self' https://*.execute-api.ap-south-1.amazonaws.com https://*.appsync-api.ap-south-1.amazonaws.com wss://*.appsync-realtime-api.ap-south-1.amazonaws.com https://cognito-idp.ap-south-1.amazonaws.com https://tiles.openfreemap.org https://*.s3.ap-south-1.amazonaws.com https://*.s3.amazonaws.com https://*.cloudfront.net;
               worker-src 'self' blob:;
               child-src 'self' blob:;
               frame-ancestors 'none';

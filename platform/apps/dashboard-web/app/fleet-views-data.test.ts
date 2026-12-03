@@ -29,6 +29,8 @@ const trip = (extra: Partial<FleetTrip>): FleetTrip => ({
   startLongitude: 77.5,
   endLatitude: 13,
   endLongitude: 77.6,
+  needsReview: false,
+  reviewReasons: [],
   ...extra,
 });
 

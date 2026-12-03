@@ -7,7 +7,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./vehicle": "./src/vehicle.ts",
-    "./activity": "./src/activity.ts"
+    "./activity": "./src/activity.ts",
+    "./industry": "./src/industry.ts",
+    "./documents": "./src/documents.ts",
+    "./odometer": "./src/odometer.ts",
+    "./college": "./src/college.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

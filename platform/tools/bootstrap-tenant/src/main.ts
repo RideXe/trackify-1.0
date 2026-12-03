@@ -38,6 +38,8 @@ const transaction = [
         tenantId: { S: tenantId },
         name: { S: input.tenantName },
         retentionDays: { N: '90' },
+        industries: { L: input.industries.map((industry) => ({ S: industry })) },
+        moduleOverrides: { M: { add: { L: [] }, remove: { L: [] } } },
       },
       ConditionExpression: 'attribute_not_exists(pk)',
     },
@@ -68,10 +70,16 @@ aws([
   '--region',
   input.region,
 ]);
-console.info(JSON.stringify({ tenantId, userId, email: input.email }, null, 2));
+console.info(
+  JSON.stringify({ tenantId, userId, email: input.email, industries: input.industries }, null, 2),
+);
 
 function aws(args: string[]): string {
-  const result = spawnSync('aws', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const withProfile = input.profile ? [...args, '--profile', input.profile] : args;
+  const result = spawnSync('aws', withProfile, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim() || `aws exited ${result.status}`);
   return result.stdout;

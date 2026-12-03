@@ -14,6 +14,7 @@ import {
   Clock3,
   Coffee,
   Fuel,
+  Gauge,
   Globe,
   MessageSquareText,
   MoonStar,
@@ -51,6 +52,7 @@ import {
   isRevoked,
   fetchPhoneSettings,
   fetchToday,
+  phoneHasModule,
   type TodaySummary,
 } from '../services/phone-api';
 import {
@@ -71,9 +73,13 @@ import {
 } from '../services/tracking';
 import { colors } from '../theme';
 import { CheckSheet, FuelSheet, IssueSheet } from './ReportSheets';
+import { OdometerSheet } from './OdometerSheet';
+import { RunCard } from './RunCard';
+import { flushOdometer } from '../services/odometer';
 import { MessagesSheet } from './MessagesSheet';
 
-type Panel = 'issue' | 'fuel' | 'check' | 'messages' | 'pause' | 'language' | 'warnings';
+type Panel =
+  'issue' | 'fuel' | 'check' | 'messages' | 'pause' | 'language' | 'warnings' | 'odometer';
 
 const SYNC_MS = 60_000;
 
@@ -89,6 +95,13 @@ const dutyLook = {
   on: { color: colors.success, soft: '#ECFDF3', Icon: Play },
   paused: { color: colors.warning, soft: '#FFFAEB', Icon: Coffee },
   off: { color: colors.muted, soft: '#F2F4F7', Icon: MoonStar },
+};
+
+/** Short names drivers know; the dashboard shows the full ones. */
+const documentNames: Record<string, string> = {
+  insurance: 'Insurance',
+  puc: 'PUC',
+  permit: 'Permit',
 };
 
 export function HomeScreen({
@@ -112,6 +125,11 @@ export function HomeScreen({
   const [vendor, setVendor] = useState<string | null>(null);
   const [, setTick] = useState(0);
   const syncing = useRef(false);
+  const odometerOn = phoneHasModule(config, 'odometer') && config.odometerRequired === true;
+  const notRoadLegalText = t('notRoadLegal').replace(
+    '{docs}',
+    (config.roadLegalReasons ?? []).map((reason) => documentNames[reason] ?? reason).join(', '),
+  );
 
   const reload = useCallback(async () => {
     const next = await loadTrackerConfig();
@@ -140,6 +158,7 @@ export function HomeScreen({
         const since = Date.now() - 7 * 86_400_000;
         setMessages(await fetchMessages(current, since));
         await flushActivity(current);
+        await flushOdometer(current);
       } catch (error) {
         if (isRevoked(error, current)) return onDisconnected();
         // Offline (or the server has not caught up with a new phone): keep what the phone knows.
@@ -448,7 +467,14 @@ export function HomeScreen({
               busy={busy}
               icon={Play}
               kind="success"
-              onPress={() => void act(() => startShift(config))}
+              onPress={() => {
+                if (config.roadLegal !== false) return void act(() => startShift(config));
+                // Warn only: blocking the shift is the office's decision, not the app's.
+                Alert.alert(t('startShift'), notRoadLegalText, [
+                  { text: t('cancel'), style: 'cancel' },
+                  { text: t('startAnyway'), onPress: () => void act(() => startShift(config)) },
+                ]);
+              }}
               title={t('startShift')}
             />
           )}
@@ -482,7 +508,23 @@ export function HomeScreen({
               />
             </View>
           )}
+          {duty.status !== 'off' && odometerOn && (
+            <Button
+              icon={Gauge}
+              kind={config.localDutyTrip ? 'danger' : 'primary'}
+              onPress={() => setPanel('odometer')}
+              title={
+                config.localDutyTrip
+                  ? `${t('endTrip')} · ${config.localDutyTrip.startKm.toLocaleString()} km`
+                  : t('startTrip')
+              }
+            />
+          )}
         </Card>
+
+        {phoneHasModule(config, 'collegeTransport') && (
+          <RunCard config={config} onChanged={() => void sync()} />
+        )}
 
         {/* Two rows of three equal tiles: always fills the width exactly, on any phone. */}
         <View style={st.grid}>
@@ -531,6 +573,16 @@ export function HomeScreen({
       </ScrollView>
 
       {/* Always in the same place, never scrolled away. */}
+      <OdometerSheet
+        config={config}
+        onClose={() => setPanel(undefined)}
+        onDone={() => {
+          setPanel(undefined);
+          void reload();
+        }}
+        visible={panel === 'odometer'}
+      />
+
       <SosButton
         holdingLabel={t('sosHolding')}
         label={t('sosHold')}

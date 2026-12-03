@@ -86,6 +86,10 @@ export interface FleetState {
     stoppedAt?: number;
     stopLatitude?: number;
     stopLongitude?: number;
+    /** Longest silence between two accepted fixes during the trip. */
+    maxGapMs?: number;
+    /** Fixes rejected as impossible jumps during the trip (counted by processing). */
+    rejectedFixes?: number;
   };
 }
 export interface CompletedTrip {
@@ -100,6 +104,41 @@ export interface CompletedTrip {
   endLongitude: number;
   startAddress?: string;
   endAddress?: string;
+  /** Set when the trip's data looks wrong; the office checks it before it goes on a trip sheet. */
+  needsReview?: boolean;
+  reviewReasons?: TripReviewReason[];
+}
+
+export const tripReviewReasons = [
+  'gpsJumps',
+  'trackingGap',
+  'impossibleSpeed',
+  'phoneLeftVehicle',
+] as const;
+export type TripReviewReason = (typeof tripReviewReasons)[number];
+
+/** A gap longer than this inside a trip means part of the route is missing. */
+export const TRIP_GAP_REVIEW_MS = 5 * 60_000;
+
+/** Why a completed trip needs a look; empty when its data looks sound. */
+export function tripReview(trip: {
+  startTime: number;
+  endTime: number;
+  distanceM: number;
+  maxSpeedKmh: number;
+  maxGapMs?: number;
+  rejectedFixes?: number;
+}): TripReviewReason[] {
+  const reasons: TripReviewReason[] = [];
+  if ((trip.rejectedFixes ?? 0) > 0) reasons.push('gpsJumps');
+  if ((trip.maxGapMs ?? 0) > TRIP_GAP_REVIEW_MS) reasons.push('trackingGap');
+  const hours = (trip.endTime - trip.startTime) / 3_600_000;
+  const averageKmh = hours > 0 ? trip.distanceM / 1000 / hours : 0;
+  // Averaging faster than the top speed ever seen is impossible: distance came from bad fixes.
+  // 10% and 5 km/h of slack keep rounding and short trips from flagging.
+  if (trip.maxSpeedKmh > 0 && averageKmh > trip.maxSpeedKmh * 1.1 + 5)
+    reasons.push('impossibleSpeed');
+  return reasons;
 }
 export interface FleetTransition {
   state: FleetState;
@@ -261,6 +300,7 @@ export function evaluatePosition(
 
   let trip = previous?.trip;
   let completedTrip: CompletedTrip | undefined;
+  const gapMs = previous ? Math.max(0, position.fixTime - previous.fixTime) : 0;
   // Stopped long enough: the trip ends at the moment it stopped, not when that became certain.
   if (trip?.stoppedAt !== undefined && position.fixTime - trip.stoppedAt >= TRIP_END_STOP_MS) {
     const stoppedAt = trip.stoppedAt;
@@ -278,6 +318,9 @@ export function evaluatePosition(
         distanceM: trip.distanceM,
         maxSpeedKmh: trip.maxSpeedKmh,
       };
+      const reasons = tripReview({ ...completedTrip, ...trip, endTime: stoppedAt });
+      if (reasons.length)
+        Object.assign(completedTrip, { needsReview: true, reviewReasons: reasons });
       emit('tripEnded', { eventTime: stoppedAt });
     }
     trip = undefined;
@@ -303,11 +346,14 @@ export function evaluatePosition(
       ...moving,
       distanceM: trip.distanceM + segmentM,
       maxSpeedKmh: Math.max(trip.maxSpeedKmh, speedKmh),
+      maxGapMs: Math.max(trip.maxGapMs ?? 0, gapMs),
     };
   } else if (!motion && trip) {
     trip = {
       ...trip,
       distanceM: trip.distanceM + segmentM,
+      // A long silence while parked is just parking; only gaps while still moving count.
+      ...(trip.stoppedAt === undefined && { maxGapMs: Math.max(trip.maxGapMs ?? 0, gapMs) }),
       ...(trip.stoppedAt === undefined && {
         stoppedAt: position.fixTime,
         stopLatitude: position.latitude,

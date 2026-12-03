@@ -50,6 +50,16 @@ export interface FleetDevice {
   driverId?: string;
   /** Overspeed events fire above this; unset means no limit. */
   speedLimitKmh?: number;
+  /** From documents (module `documents`): false when insurance, PUC or permit has expired. */
+  roadLegal?: boolean;
+  roadLegalReasons?: string[];
+  /** Odometer readings (module `odometer`): unset follows the vehicle type's default. */
+  odometerRequired?: boolean;
+  lastEndReadingKm?: number;
+  openDutyTrip?: { clientId: string; startTime: number; startKm: number };
+  /** College runs: the run the bus is on now, and one armed to start by itself. */
+  activeRun?: Record<string, unknown>;
+  armedRun?: Record<string, unknown>;
   /** Fuel level change, in percentage points, that raises a fuel event. */
   fuelDropThreshold?: number;
   fuelIncreaseThreshold?: number;
@@ -237,6 +247,7 @@ export class DynamoFleetStore {
           | 'accelerationThresholdMs2'
           | 'brakingThresholdMs2'
           | 'proximity'
+          | 'odometerRequired'
         >
       > &
       Partial<Pick<FleetDevice, 'accumulators'>>,
@@ -366,6 +377,39 @@ export class DynamoFleetStore {
     return result.Item?.tenantId === tenantId ? (result.Item as DeviceState) : undefined;
   }
 
+  /**
+   * Every stored position in a window, oldest first, reading page after page. For measuring a
+   * stretch of driving (odometer duty trips); capped so a runaway window cannot read forever.
+   */
+  async positionsWindow(
+    tenantId: string,
+    deviceId: string,
+    from: number,
+    to: number,
+    maxItems = 20_000,
+  ): Promise<Array<Record<string, unknown>>> {
+    const items: Array<Record<string, unknown>> = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.client.send(
+        new QueryCommand({
+          TableName: this.positionsTable,
+          KeyConditionExpression: 'pk = :pk AND sk BETWEEN :from AND :to',
+          ExpressionAttributeValues: {
+            ':pk': `TENANT#${tenantId}#DEVICE#${deviceId}`,
+            ':from': String(from).padStart(13, '0'),
+            ':to': `${String(to).padStart(13, '0')}#~`,
+          },
+          ProjectionExpression: 'fixTime, latitude, longitude, valid, attributes',
+          ExclusiveStartKey: startKey,
+        }),
+      );
+      items.push(...(page.Items ?? []));
+      startKey = page.LastEvaluatedKey;
+    } while (startKey && items.length < maxItems);
+    return items.slice(0, maxItems);
+  }
+
   async positions(tenantId: string, deviceId: string, from: number, to: number, limit: number) {
     if (!(await this.getDevice(tenantId, deviceId))) return undefined;
     const result = await this.client.send(
@@ -390,6 +434,72 @@ export class DynamoFleetStore {
 
   async trips(tenantId: string, deviceId: string, from: number, to: number, limit: number) {
     return this.deviceRange(this.requiredTable('trips'), tenantId, deviceId, from, to, limit);
+  }
+
+  /** The road-legal flag worked out from the vehicle's documents. */
+  async setRoadLegal(
+    tenantId: string,
+    deviceId: string,
+    value: { roadLegal: boolean; roadLegalReasons: string[] },
+  ): Promise<boolean> {
+    const attributes = await updateItem(
+      this.client,
+      this.coreTable,
+      { pk: tenantPartitionKey(tenantId), sk: `DEVICE#${deviceId}` },
+      value,
+    );
+    return Boolean(attributes);
+  }
+
+  /**
+   * Fleet-wide trips in a time range, newest first, from the byTenantMonth index (one query per
+   * month). `truncated` when more than `limit` trips matched.
+   */
+  async tenantTrips(tenantId: string, from: number, to: number, limit: number) {
+    const items: Record<string, unknown>[] = [];
+    for (const month of monthsBetween(from, to).reverse()) {
+      let startKey: Record<string, unknown> | undefined;
+      do {
+        const page = await this.client.send(
+          new QueryCommand({
+            TableName: this.requiredTable('trips'),
+            IndexName: 'byTenantMonth',
+            KeyConditionExpression: 'tenantMonthPk = :pk AND tenantMonthSk BETWEEN :from AND :to',
+            ExpressionAttributeValues: {
+              ':pk': `${tenantId}#${month}`,
+              ':from': String(from).padStart(13, '0'),
+              ':to': `${String(to).padStart(13, '0')}#~`,
+            },
+            ScanIndexForward: false,
+            ExclusiveStartKey: startKey,
+          }),
+        );
+        items.push(...(page.Items ?? []));
+        startKey = page.LastEvaluatedKey;
+        if (items.length > limit) return { items: items.slice(0, limit), truncated: true };
+      } while (startKey);
+    }
+    return { items, truncated: false };
+  }
+
+  /** Marks a trip checked by the office. Undefined when the trip does not exist. */
+  async reviewTrip(
+    tenantId: string,
+    deviceId: string,
+    startTime: number,
+    tripId: string,
+    review: { reviewedBy: string; reviewedAt: number; reviewNote?: string },
+  ): Promise<Record<string, unknown> | undefined> {
+    return updateItem(
+      this.client,
+      this.requiredTable('trips'),
+      {
+        pk: `TENANT#${tenantId}#DEVICE#${deviceId}`,
+        sk: `${String(startTime).padStart(13, '0')}#${tripId}`,
+      },
+      // A new review without a note clears an older note.
+      { ...review, reviewNote: review.reviewNote ?? null },
+    );
   }
 
   async dailyStats(tenantId: string, deviceId: string, fromDay: string, toDay: string) {
@@ -544,6 +654,25 @@ function toDevice(item: Record<string, unknown>): FleetDevice {
     dutySince: optionalNumber(item.dutySince),
     pauseReason: isOneOf(pauseReasons, item.pauseReason) ? item.pauseReason : undefined,
     pauseUntil: optionalNumber(item.pauseUntil),
+    roadLegal: typeof item.roadLegal === 'boolean' ? item.roadLegal : undefined,
+    odometerRequired:
+      typeof item.odometerRequired === 'boolean' ? item.odometerRequired : undefined,
+    lastEndReadingKm: optionalNumber(item.lastEndReadingKm),
+    activeRun:
+      typeof item.activeRun === 'object' && item.activeRun !== null
+        ? (item.activeRun as Record<string, unknown>)
+        : undefined,
+    armedRun:
+      typeof item.armedRun === 'object' && item.armedRun !== null
+        ? (item.armedRun as Record<string, unknown>)
+        : undefined,
+    openDutyTrip:
+      typeof item.openDutyTrip === 'object' && item.openDutyTrip !== null
+        ? (item.openDutyTrip as FleetDevice['openDutyTrip'])
+        : undefined,
+    roadLegalReasons: Array.isArray(item.roadLegalReasons)
+      ? item.roadLegalReasons.filter((reason): reason is string => typeof reason === 'string')
+      : undefined,
   };
 }
 

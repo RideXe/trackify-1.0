@@ -40,3 +40,15 @@ export function eventItem(event: EventMessage, expiresAt: number) {
     expiresAt,
   };
 }
+
+/** Keys of the Trips table's byTenantMonth index: one partition per tenant and UTC month. */
+export function tripMonthKeys(
+  tenantId: string,
+  deviceId: string,
+  trip: { startTime: number; tripId: string },
+) {
+  return {
+    tenantMonthPk: `${tenantId}#${new Date(trip.startTime).toISOString().slice(0, 7)}`,
+    tenantMonthSk: `${String(trip.startTime).padStart(13, '0')}#${deviceId}#${trip.tripId}`,
+  };
+}

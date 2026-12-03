@@ -80,3 +80,42 @@ describe('drivers', () => {
     expect(await storeWith(send).deleteDriver('t', 'missing')).toBe(false);
   });
 });
+
+describe('trip review', () => {
+  it('updates the trip by vehicle and start time, clearing an old note', async () => {
+    const send = vi.fn().mockResolvedValue({ Attributes: { tripId: 'trip-1', reviewedAt: 5 } });
+    const store = new DynamoFleetStore(
+      { send } as unknown as DynamoDBDocumentClient,
+      'core',
+      'state',
+      'positions',
+      { events: 'events', trips: 'trips', dailyStats: 'daily', commands: 'commands' },
+    );
+    await store.reviewTrip('t', 'd', 1_000, 'trip-1', { reviewedBy: 'a@b.c', reviewedAt: 5 });
+    const update = sentInput(send);
+    expect(update.TableName).toBe('trips');
+    expect(update.Key).toEqual({ pk: 'TENANT#t#DEVICE#d', sk: '0000000001000#trip-1' });
+    expect(update.UpdateExpression).toContain('REMOVE #reviewNote');
+    expect(update.ConditionExpression).toBe('attribute_exists(pk)');
+  });
+});
+
+describe('fleet trips by month', () => {
+  it('queries the index month by month, newest first', async () => {
+    const send = vi.fn().mockResolvedValue({ Items: [{ tripId: 'a' }] });
+    const store = new DynamoFleetStore(
+      { send } as unknown as DynamoDBDocumentClient,
+      'core',
+      'state',
+      'positions',
+      { events: 'events', trips: 'trips', dailyStats: 'daily', commands: 'commands' },
+    );
+    const result = await store.tenantTrips('t', Date.UTC(2026, 10, 20), Date.UTC(2026, 11, 3), 100);
+    expect(result.items).toHaveLength(2);
+    expect(sentInput(send, 0)).toMatchObject({
+      IndexName: 'byTenantMonth',
+      ExpressionAttributeValues: { ':pk': 't#2026-12' },
+    });
+    expect(sentInput(send, 1).ExpressionAttributeValues).toMatchObject({ ':pk': 't#2026-11' });
+  });
+});

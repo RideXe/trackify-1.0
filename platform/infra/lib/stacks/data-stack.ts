@@ -91,6 +91,12 @@ export class DataStack extends Stack {
       sortKey: { name: 'tenantMonthSk', type: AttributeType.STRING },
     });
     this.trips = timeSeriesTable(this, 'Trips', removalPolicy, 'expiresAt');
+    // The fleet-wide Trips list reads one month at a time instead of every vehicle in turn.
+    this.trips.addGlobalSecondaryIndex({
+      indexName: 'byTenantMonth',
+      partitionKey: { name: 'tenantMonthPk', type: AttributeType.STRING },
+      sortKey: { name: 'tenantMonthSk', type: AttributeType.STRING },
+    });
     this.dailyStats = timeSeriesTable(this, 'DailyStats', removalPolicy, 'expiresAt');
     this.commands = timeSeriesTable(this, 'Commands', removalPolicy, 'expiresAt');
     this.commands.addGlobalSecondaryIndex({

@@ -74,6 +74,9 @@ files. Configure these non-secret build variables when endpoints differ from dev
 - `NEXT_PUBLIC_AWS_REGION`
 - `NEXT_PUBLIC_COGNITO_CLIENT_ID`
 - `NEXT_PUBLIC_REALTIME_DNS`
+- `NEXT_PUBLIC_STUDENT_API_URL`: the Api stack output `StudentApiUrl` (CloudFront in front of the
+  public student page API, module `studentAccess`). Without it the student page calls the API
+  directly and loses the 5-second cache.
 
 Security response headers (HSTS, `nosniff`, `X-Frame-Options`, `Referrer-Policy`,
 `Permissions-Policy`) come from `customHttp.yml` in the repository root and apply on the next
@@ -137,3 +140,18 @@ background-location behavior are reviewed.
 - AppSync distributes realtime updates without holding application servers open.
 - Amplify and mobile clients scale independently of backend processing.
 - The tracker gateway scales by connection count and remains the only always-on service.
+
+## Industry modules
+
+Organisations get features by industry (`general`, `cabOperator`, `collegeTransport`); see
+[industry-modules-plan.md](industry-modules-plan.md). The platform owner sets them:
+
+```bash
+npm start -w @trackify/org-modules -- list --core-table <CoreTable> --profile <profile> --region ap-south-1
+npm start -w @trackify/org-modules -- set --core-table <CoreTable> --profile <profile> --region ap-south-1 \
+  --tenant-id <tenant> --industries cabOperator --actor <you@example.com>   # add --apply to save
+```
+
+The college pack adds a public student API on its own Lambda (`StudentApiHandler`) behind
+CloudFront (`StudentCdn`). In prod it reserves 20 concurrent executions, which needs the account's
+Lambda concurrency limit raised to 1,000 first.

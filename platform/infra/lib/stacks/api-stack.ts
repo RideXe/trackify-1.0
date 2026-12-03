@@ -1,11 +1,27 @@
-import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import {
+  AllowedMethods,
+  CacheCookieBehavior,
+  CacheHeaderBehavior,
+  CachePolicy,
+  CacheQueryStringBehavior,
+  Distribution,
+  OriginProtocolPolicy,
+  OriginRequestCookieBehavior,
+  OriginRequestHeaderBehavior,
+  OriginRequestPolicy,
+  OriginRequestQueryStringBehavior,
+  PriceClass,
+  ViewerProtocolPolicy,
+} from 'aws-cdk-lib/aws-cloudfront';
+import { HttpOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { CorsHttpMethod, HttpApi, HttpMethod, type CfnStage } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { Architecture, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
-import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3';
+import { BlockPublicAccess, Bucket, BucketEncryption, HttpMethods } from 'aws-cdk-lib/aws-s3';
 import { Topic, type ITopic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import type { IQueue } from 'aws-cdk-lib/aws-sqs';
@@ -28,6 +44,8 @@ export interface ApiStackProps extends StackProps {
   announcementsTopic?: ITopic;
   /** Operational alarms email this topic; without it no alarms are created. */
   alarmTopic?: ITopic;
+  /** Prod: the us-east-1 web ACL (StudentWafStack) for the student CloudFront distribution. */
+  studentWebAclArn?: string;
 }
 
 export class ApiStack extends Stack {
@@ -68,6 +86,28 @@ export class ApiStack extends Stack {
       lifecycleRules: [{ noncurrentVersionExpiration: Duration.days(90) }],
       removalPolicy: RemovalPolicy.RETAIN,
     });
+    // Vehicle documents and service invoices (module `documents`). Private: browsers upload into
+    // pending/ through 10-minute presigned links; the API checks size and type, then moves the file
+    // under tenants/<tenant>/vehicles/<vehicle>/. Unconfirmed uploads are deleted after a day.
+    const vehicleFiles = new Bucket(this, 'VehicleFiles', {
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      encryption: BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      cors: [
+        {
+          allowedMethods: [HttpMethods.PUT],
+          allowedOrigins: browserOrigins,
+          allowedHeaders: ['content-type'],
+          maxAge: 3600,
+        },
+      ],
+      lifecycleRules: [
+        { prefix: 'pending/', expiration: Duration.days(1) },
+        { abortIncompleteMultipartUploadAfter: Duration.days(1) },
+      ],
+      // Documents are legal records; never delete them with the stack.
+      removalPolicy: RemovalPolicy.RETAIN,
+    });
     new CfnOutput(this, 'DriverAppBucket', {
       value: driverApp.bucketName,
       description: 'Where the release script uploads the Android driver app',
@@ -95,6 +135,7 @@ export class ApiStack extends Stack {
         ONBOARDING_WEB_URL: dashboardUrl,
         PHOTOS_BUCKET: photos.bucketName,
         DRIVER_APP_BUCKET: driverApp.bucketName,
+        VEHICLE_FILES_BUCKET: vehicleFiles.bucketName,
         USER_POOL_ID: props.identity.userPool.userPoolId,
         ...(props.announcementsTopic
           ? { ANNOUNCEMENTS_TOPIC_ARN: props.announcementsTopic.topicArn }
@@ -113,6 +154,8 @@ export class ApiStack extends Stack {
     props.data.onboarding.grantReadWriteData(handler);
     photos.grantRead(handler);
     driverApp.grantRead(handler);
+    vehicleFiles.grantReadWrite(handler);
+    vehicleFiles.grantDelete(handler);
     allowGeocoding(handler, props.config);
     props.announcementsTopic?.grantPublish(handler);
     props.identity.userPool.grant(
@@ -135,6 +178,7 @@ export class ApiStack extends Stack {
           CorsHttpMethod.GET,
           CorsHttpMethod.POST,
           CorsHttpMethod.PATCH,
+          CorsHttpMethod.PUT,
           CorsHttpMethod.DELETE,
           CorsHttpMethod.OPTIONS,
         ],
@@ -277,6 +321,10 @@ export class ApiStack extends Stack {
     });
     stage?.addPropertyOverride('RouteSettings', {
       'GET /driver-app/{token}': { ThrottlingRateLimit: 2, ThrottlingBurstLimit: 5 },
+      // The public student page has its own, lower ceiling: a flood there cannot use up the
+      // capacity that tracking, the driver app and the dashboard share.
+      'GET /p/{proxy+}': { ThrottlingRateLimit: 50, ThrottlingBurstLimit: 100 },
+      'POST /p/{proxy+}': { ThrottlingRateLimit: 20, ThrottlingBurstLimit: 40 },
     });
     if (stage && downloadRoute) stage.node.addDependency(downloadRoute);
     this.api.addRoutes({
@@ -416,6 +464,47 @@ export class ApiStack extends Stack {
     this.api.addRoutes({ path: '/alerts', methods: [HttpMethod.GET], integration, authorizer });
     this.api.addRoutes({ path: '/trips', methods: [HttpMethod.GET], integration, authorizer });
     this.api.addRoutes({
+      path: '/trips/{deviceId}/{startTime}/{tripId}/review',
+      methods: [HttpMethod.POST],
+      integration,
+      authorizer,
+    });
+    // Documents, service and renewal reminders (module `documents`; the handler checks it).
+    const documentRoutes: Array<[string, HttpMethod[]]> = [
+      ['/documents', [HttpMethod.GET]],
+      ['/settings/reminders', [HttpMethod.GET, HttpMethod.PUT]],
+      ['/devices/{deviceId}/documents', [HttpMethod.GET, HttpMethod.POST]],
+      ['/devices/{deviceId}/documents/upload-url', [HttpMethod.POST]],
+      ['/devices/{deviceId}/documents/{type}', [HttpMethod.DELETE]],
+      ['/devices/{deviceId}/documents/{type}/history', [HttpMethod.GET]],
+      ['/devices/{deviceId}/files', [HttpMethod.GET]],
+      ['/devices/{deviceId}/services', [HttpMethod.GET, HttpMethod.POST]],
+      ['/devices/{deviceId}/service-plan', [HttpMethod.PUT]],
+      // Odometer duty trips (module `odometer`).
+      ['/odometer-trips', [HttpMethod.GET]],
+      ['/odometer-trips/{deviceId}/{startTime}/{clientId}/photos', [HttpMethod.GET]],
+      ['/odometer-trips/{deviceId}/{startTime}/{clientId}/billing', [HttpMethod.POST]],
+      ['/odometer-trips/{deviceId}/{startTime}/{clientId}/correct', [HttpMethod.POST]],
+      ['/devices/{deviceId}/odometer-reset', [HttpMethod.POST]],
+      // College transport (modules `collegeTransport`, `studentAccess`).
+      ['/college', [HttpMethod.GET, HttpMethod.PUT]],
+      ['/bus-routes', [HttpMethod.GET, HttpMethod.POST]],
+      ['/bus-routes/{routeId}', [HttpMethod.GET, HttpMethod.PUT, HttpMethod.DELETE]],
+      ['/bus-routes/{routeId}/evening-from-morning', [HttpMethod.POST]],
+      ['/students', [HttpMethod.GET, HttpMethod.POST]],
+      ['/students/export', [HttpMethod.GET]],
+      ['/students/import', [HttpMethod.POST]],
+      ['/students/{studentId}', [HttpMethod.PATCH, HttpMethod.DELETE]],
+      ['/students/{studentId}/pin', [HttpMethod.POST]],
+      ['/runs', [HttpMethod.GET]],
+      ['/runs/{runId}', [HttpMethod.GET]],
+      ['/runs/{runId}/{action}', [HttpMethod.POST]],
+      ['/devices/{deviceId}/bus-qr', [HttpMethod.GET]],
+      ['/devices/{deviceId}/bus-qr/rotate', [HttpMethod.POST]],
+    ];
+    for (const [path, methods] of documentRoutes)
+      this.api.addRoutes({ path, methods, integration, authorizer });
+    this.api.addRoutes({
       path: '/alerts/{alertId}',
       methods: [HttpMethod.PATCH],
       integration,
@@ -460,6 +549,8 @@ export class ApiStack extends Stack {
     props.data.core.grantReadWriteData(phoneApi);
     props.data.onboarding.grantReadData(phoneApi);
     props.data.trips.grantReadData(phoneApi);
+    // Odometer duty trips measure tracked km from stored positions.
+    props.data.positions.grantReadData(phoneApi);
     photos.grantPut(phoneApi);
     driverAlerts.grantPublish(phoneApi);
     const phoneIntegration = new HttpLambdaIntegration('PhoneApiIntegration', phoneApi);
@@ -469,6 +560,10 @@ export class ApiStack extends Stack {
       ['/phone/messages', HttpMethod.GET],
       ['/phone/photos', HttpMethod.POST],
       ['/phone/today', HttpMethod.GET],
+      ['/phone/odometer', HttpMethod.POST],
+      ['/phone/odometer/{clientId}', HttpMethod.PATCH],
+      ['/phone/runs/{runId}/start', HttpMethod.POST],
+      ['/phone/runs/{runId}/end', HttpMethod.POST],
     ] as const) {
       this.api.addRoutes({ path, methods: [method], integration: phoneIntegration });
     }
@@ -483,5 +578,88 @@ export class ApiStack extends Stack {
       );
     }
     new CfnOutput(this, 'ApiUrl', { value: this.api.apiEndpoint });
+
+    // The public student page (module `studentAccess`): its own Lambda, capped in prod so a flood
+    // only slows the student page, never tracking. Students reach it through CloudFront, which
+    // caches the live bus view for 5 seconds: every student on a bus shares one copy.
+    const studentApi = new NodejsFunction(this, 'StudentApiHandler', {
+      entry: `${props.platformPath}/services/api/src/student-api.ts`,
+      runtime: Runtime.NODEJS_24_X,
+      architecture: Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(10),
+      // Needs the account's concurrency limit raised from the new-account default first.
+      ...(props.config.envName === 'prod' && { reservedConcurrentExecutions: 20 }),
+      environment: {
+        CORE_TABLE: props.data.core.tableName,
+        DEVICE_STATE_TABLE: props.data.deviceState.tableName,
+      },
+      logGroup: new LogGroup(this, 'StudentApiLogs', { retention: RetentionDays.ONE_WEEK }),
+      bundling: { minify: true, sourceMap: true },
+    });
+    props.data.core.grantReadWriteData(studentApi);
+    props.data.deviceState.grantReadData(studentApi);
+    const studentRoutes = this.api.addRoutes({
+      path: '/p/{proxy+}',
+      methods: [HttpMethod.GET, HttpMethod.POST],
+      integration: new HttpLambdaIntegration('StudentApiIntegration', studentApi),
+    });
+    // The stage's RouteSettings name these routes: they must exist before the stage is updated.
+    for (const route of studentRoutes) stage?.node.addDependency(route);
+    const apiDomain = Fn.select(2, Fn.split('/', this.api.apiEndpoint));
+    const studentOrigin = new HttpOrigin(apiDomain, {
+      protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
+    });
+    const forwardStudent = new OriginRequestPolicy(this, 'StudentForward', {
+      headerBehavior: OriginRequestHeaderBehavior.allowList(
+        'x-student-token',
+        'content-type',
+        'cloudfront-viewer-address',
+      ),
+      queryStringBehavior: OriginRequestQueryStringBehavior.none(),
+      cookieBehavior: OriginRequestCookieBehavior.none(),
+    });
+    const liveCache = new CachePolicy(this, 'StudentLiveCache', {
+      comment: 'Live bus view: one copy per run for 5 seconds',
+      minTtl: Duration.seconds(0),
+      defaultTtl: Duration.seconds(5),
+      maxTtl: Duration.seconds(30),
+      headerBehavior: CacheHeaderBehavior.none(),
+      queryStringBehavior: CacheQueryStringBehavior.none(),
+      cookieBehavior: CacheCookieBehavior.none(),
+      enableAcceptEncodingGzip: true,
+    });
+    const studentCdn = new Distribution(this, 'StudentCdn', {
+      comment: 'Trackify student page API',
+      defaultBehavior: {
+        origin: studentOrigin,
+        allowedMethods: AllowedMethods.ALLOW_ALL,
+        viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
+        cachePolicy: CachePolicy.CACHING_DISABLED,
+        originRequestPolicy: forwardStudent,
+      },
+      additionalBehaviors: {
+        '/p/live/*': {
+          origin: studentOrigin,
+          allowedMethods: AllowedMethods.ALLOW_GET_HEAD,
+          viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
+          cachePolicy: liveCache,
+        },
+        '/p/bus/*': {
+          origin: studentOrigin,
+          allowedMethods: AllowedMethods.ALLOW_ALL,
+          viewerProtocolPolicy: ViewerProtocolPolicy.HTTPS_ONLY,
+          cachePolicy: CachePolicy.CACHING_DISABLED,
+          originRequestPolicy: forwardStudent,
+        },
+      },
+      priceClass: PriceClass.PRICE_CLASS_200,
+      ...(props.studentWebAclArn && { webAclId: props.studentWebAclArn }),
+    });
+    new CfnOutput(this, 'StudentApiUrl', {
+      value: `https://${studentCdn.distributionDomainName}`,
+      description: 'Set as NEXT_PUBLIC_STUDENT_API_URL for the dashboard build (student page)',
+    });
+    if (props.alarmTopic) alarmOnErrors(this, studentApi, props.alarmTopic);
   }
 }

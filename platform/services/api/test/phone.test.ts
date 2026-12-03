@@ -67,6 +67,7 @@ function dependencies() {
       list: vi.fn().mockResolvedValue([]),
       setDuty: vi.fn().mockResolvedValue(true),
       createAlert: vi.fn().mockResolvedValue({ alertId: 'alert-1' }),
+      createSystemAlert: vi.fn().mockResolvedValue({ alertId: 'alert-2' }),
     },
     photos: {
       uploadUrl: vi.fn((key: string) => Promise.resolve(`https://upload/${key}`)),
@@ -94,6 +95,7 @@ describe('phone config', () => {
     expect(JSON.parse(result.body)).toEqual(
       expect.objectContaining({
         organisation: 'Acme Travels',
+        modules: ['documents'],
         dispatcherPhone: '+91 80 1234',
         vehicleName: 'KA 01 AB 1234',
         driverName: 'Ramesh Kumar',
@@ -306,5 +308,27 @@ describe('photos, messages and today', () => {
   it("sums today's completed trips", async () => {
     const result = await createPhoneHandler(dependencies())(request('GET', '/phone/today'));
     expect(JSON.parse(result.body)).toEqual({ trips: 2, distanceM: 2000, drivingMs: 900_000 });
+  });
+});
+
+describe('road-legal warning', () => {
+  it('tells the phone when documents make the vehicle not road-legal', async () => {
+    const deps = dependencies();
+    deps.fleet.getDevice.mockResolvedValue({
+      ...(await deps.fleet.getDevice('t', 'd')),
+      roadLegal: false,
+      roadLegalReasons: ['puc'],
+    });
+    const body = JSON.parse(
+      (await createPhoneHandler(deps)(request('GET', '/phone/config'))).body,
+    ) as Record<string, unknown>;
+    expect(body).toMatchObject({ roadLegal: false, roadLegalReasons: ['puc'] });
+  });
+
+  it('says nothing while the vehicle is road-legal', async () => {
+    const body = JSON.parse(
+      (await createPhoneHandler(dependencies())(request('GET', '/phone/config'))).body,
+    ) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('roadLegal');
   });
 });

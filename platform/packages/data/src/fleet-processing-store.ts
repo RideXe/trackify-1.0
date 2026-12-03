@@ -7,7 +7,17 @@ import {
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb';
-import { calendarDay, staleSortKey, type PositionMessage } from '@trackify/domain';
+import {
+  calendarDay,
+  staleSortKey,
+  stepBusRun,
+  type PositionMessage,
+  type Run,
+} from '@trackify/domain';
+import { encodeTime } from 'ulid';
+import { DynamoActivityStore } from './activity-store';
+import { MOVEMENT_FIELDS, movementOf } from './college-store';
+import { updateItem } from './update-item';
 import { noGeocoder, type Geocoder } from '@trackify/geocoder';
 import { DynamoPresenceStore } from './presence-store';
 import {
@@ -24,6 +34,7 @@ import {
   type Suspect,
 } from '@trackify/fleet';
 import {
+  tripMonthKeys,
   devicePartitionKey,
   eventItem,
   positionSortKey,
@@ -139,6 +150,8 @@ export class DynamoFleetProcessingStore implements FleetProcessingStore {
         pk,
       );
       if (verdict.suspect && stateResult.Item) await this.rememberSuspect(pk, verdict.suspect);
+      // A jump during a trip makes its distance doubtful: the trip will need a look.
+      if (isRecord(stateResult.Item?.trip)) await this.countRejectedFix(pk);
       await this.markSeen(position);
       return { duplicate: false, eventCount: 0, skipped: verdict.reason ?? 'implausible' };
     }
@@ -150,6 +163,17 @@ export class DynamoFleetProcessingStore implements FleetProcessingStore {
       { relocated: verdict.relocated },
     );
     await this.addTripAddresses(transition);
+    // The phone reporting it left the vehicle during the trip makes the trip doubtful.
+    if (
+      transition.completedTrip &&
+      (await this.phoneLeftDuring(position, transition.completedTrip))
+    ) {
+      const trip = transition.completedTrip;
+      trip.needsReview = true;
+      trip.reviewReasons = [
+        ...new Set([...(trip.reviewReasons ?? []), 'phoneLeftVehicle' as const]),
+      ];
+    }
     // A correction entered before the first report becomes the starting totals.
     if (!stored && reset) {
       if (reset.odometerM !== undefined) transition.state.odometerM += reset.odometerM;
@@ -212,6 +236,7 @@ export class DynamoFleetProcessingStore implements FleetProcessingStore {
             tenantId: position.tenantId,
             deviceId: position.deviceId,
             ...trip,
+            ...tripMonthKeys(position.tenantId, position.deviceId, trip),
             expiresAt: ttlSeconds(trip.startTime, 730),
           },
           ConditionExpression: 'attribute_not_exists(pk) AND attribute_not_exists(sk)',
@@ -233,6 +258,12 @@ export class DynamoFleetProcessingStore implements FleetProcessingStore {
     }
     try {
       await this.client.send(new TransactWriteCommand({ TransactItems: transaction }));
+      // College runs: stop detection never blocks normal processing, so it runs after the
+      // position is safely stored, and a failure is only logged.
+      if (deviceResult.Item?.activeRun || deviceResult.Item?.armedRun)
+        await this.stepRun(position, deviceResult.Item).catch((error: unknown) =>
+          console.error('run step failed', { deviceId: position.deviceId, error }),
+        );
       const { latitude, longitude, speedKmh = 0 } = transition.state;
       return {
         duplicate: false,
@@ -373,6 +404,157 @@ export class DynamoFleetProcessingStore implements FleetProcessingStore {
           UpdateExpression: 'SET suspect = :suspect',
           ConditionExpression: 'attribute_exists(pk)',
           ExpressionAttributeValues: { ':suspect': suspect },
+        }),
+      )
+      .catch((error: unknown) => {
+        if (!(error instanceof Error && error.name === 'ConditionalCheckFailedException'))
+          throw error;
+      });
+  }
+
+  /** Moves the bus's armed or live run on with this position and raises its alerts. */
+  private async stepRun(position: PositionMessage, device: Record<string, unknown>) {
+    const activeRun = isRecord(device.activeRun) ? (device.activeRun as unknown as Run) : undefined;
+    const armedRun = isRecord(device.armedRun) ? (device.armedRun as unknown as Run) : undefined;
+    const step = stepBusRun(
+      { activeRun, armedRun },
+      {
+        fixTime: position.fixTime,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        accuracyM: position.accuracyM,
+      },
+    );
+    const pk = tenantPartitionKey(position.tenantId);
+    const deviceKey = { pk, sk: `DEVICE#${position.deviceId}` };
+    const conditional = async (command: UpdateCommand) => {
+      try {
+        await this.client.send(command);
+        return true;
+      } catch (error) {
+        // The run was ended, moved or started elsewhere meanwhile: theirs wins.
+        if (error instanceof Error && error.name === 'ConditionalCheckFailedException')
+          return false;
+        throw error;
+      }
+    };
+    let run: Run | undefined;
+    if (step.started && step.activeRun) {
+      run = step.activeRun;
+      const ok = await conditional(
+        new UpdateCommand({
+          TableName: this.tables.core,
+          Key: deviceKey,
+          UpdateExpression: 'SET activeRun = :run REMOVE armedRun',
+          ConditionExpression: 'armedRun.runId = :id AND attribute_not_exists(activeRun)',
+          ExpressionAttributeValues: { ':run': movementOf(run), ':id': run.runId },
+        }),
+      );
+      if (!ok) return;
+    } else if (step.activeRun && activeRun) {
+      run = step.activeRun;
+      const ok = await conditional(
+        new UpdateCommand({
+          TableName: this.tables.core,
+          Key: deviceKey,
+          UpdateExpression: step.ended ? 'REMOVE activeRun' : 'SET activeRun = :run',
+          ConditionExpression: 'activeRun.runId = :id',
+          ExpressionAttributeValues: {
+            ':id': run.runId,
+            ...(!step.ended && { ':run': movementOf(run) }),
+          },
+        }),
+      );
+      if (!ok) return;
+    } else if (step.armedRun && armedRun && step.armedRun !== armedRun) {
+      await conditional(
+        new UpdateCommand({
+          TableName: this.tables.core,
+          Key: deviceKey,
+          UpdateExpression: 'SET armedRun = :run',
+          ConditionExpression: 'armedRun.runId = :id',
+          ExpressionAttributeValues: { ':run': step.armedRun, ':id': armedRun.runId },
+        }),
+      );
+      return;
+    } else return;
+
+    if (step.changed || step.ended) {
+      const fields = Object.fromEntries(
+        MOVEMENT_FIELDS.map((field) => [
+          field,
+          (run as unknown as Record<string, unknown>)[field] ?? null,
+        ]),
+      );
+      await updateItem(this.client, this.tables.core, { pk, sk: `RUN#${run.runId}` }, fields);
+    }
+    const alerts = new DynamoActivityStore(this.client, this.tables.core);
+    const deviceName = typeof device.name === 'string' ? device.name : 'Bus';
+    for (const alert of step.alerts) {
+      const stop = alert.kind === 'stop-skipped' ? run.stops[alert.stopIndex] : undefined;
+      const late = alert.kind === 'run-late' ? alert.minutes : 0;
+      await alerts.createSystemAlert(
+        {
+          tenantId: position.tenantId,
+          deviceId: position.deviceId,
+          deviceName,
+          kind: alert.kind,
+          severity: alert.kind === 'run-auto-started' ? 'warning' : 'high',
+          createdAt: position.fixTime,
+          latitude: position.latitude,
+          longitude: position.longitude,
+          note:
+            alert.kind === 'stop-skipped'
+              ? `${run.routeName}: ${stop?.name ?? 'a stop'} was skipped.`
+              : alert.kind === 'route-deviation'
+                ? `${run.routeName}: the bus has been off its route for 2 minutes.`
+                : alert.kind === 'run-auto-started'
+                  ? `${run.routeName}: the run started by itself; the driver did not tap Start run.`
+                  : `${run.routeName}: running ${late} min late.`,
+        },
+        alert.kind === 'stop-skipped'
+          ? `run:${run.runId}:skip:${alert.stopIndex}`
+          : alert.kind === 'run-late'
+            ? `run:${run.runId}:late:${run.lateAlertedMin ?? late}`
+            : `run:${run.runId}:${alert.kind}`,
+      );
+    }
+  }
+
+  /** Whether the driver's phone sent a "phone left vehicle" warning during a trip. */
+  private async phoneLeftDuring(
+    position: PositionMessage,
+    trip: { startTime: number; endTime: number },
+  ): Promise<boolean> {
+    const result = await this.client.send(
+      new QueryCommand({
+        TableName: this.tables.core,
+        KeyConditionExpression: 'pk = :pk AND sk BETWEEN :from AND :to',
+        FilterExpression: '#type = :warning AND kind = :left',
+        ExpressionAttributeNames: { '#type': 'type' },
+        ExpressionAttributeValues: {
+          ':pk': devicePartitionKey(position.tenantId, position.deviceId),
+          ':from': `LOG#${encodeTime(Math.max(0, trip.startTime), 10)}`,
+          ':to': `LOG#${encodeTime(Math.max(0, trip.endTime), 10)}~`,
+          ':warning': 'warning',
+          ':left': 'phone-left-vehicle',
+        },
+        Limit: 200,
+      }),
+    );
+    return (result.Items?.length ?? 0) > 0;
+  }
+
+  private async countRejectedFix(pk: string) {
+    await this.client
+      .send(
+        new UpdateCommand({
+          TableName: this.tables.state,
+          Key: { pk },
+          UpdateExpression: 'SET #trip.#rejected = if_not_exists(#trip.#rejected, :zero) + :one',
+          ConditionExpression: 'attribute_exists(#trip)',
+          ExpressionAttributeNames: { '#trip': 'trip', '#rejected': 'rejectedFixes' },
+          ExpressionAttributeValues: { ':zero': 0, ':one': 1 },
         }),
       )
       .catch((error: unknown) => {

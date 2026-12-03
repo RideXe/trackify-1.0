@@ -169,9 +169,56 @@ export class NotificationStack extends Stack {
       targets: [new LambdaFunction(reports, { retryAttempts: 0 })],
     });
 
+    // Renewal reminders (module `documents`): due documents and service plans come from the sparse
+    // byDueTime index, so an hourly run reads only what is due.
+    const renewals = new NodejsFunction(this, 'RenewalReminders', {
+      entry: `${props.platformPath}/services/notify/src/renewals.ts`,
+      runtime: Runtime.NODEJS_24_X,
+      architecture: Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.minutes(5),
+      environment: {
+        CORE_TABLE: data.core.tableName,
+        DEVICE_STATE_TABLE: data.deviceState.tableName,
+      },
+      logGroup: new LogGroup(this, 'RenewalRemindersLogs', { retention: RetentionDays.ONE_MONTH }),
+      bundling: { minify: true, sourceMap: true },
+    });
+    data.core.grantReadWriteData(renewals);
+    data.deviceState.grantReadData(renewals);
+    new Rule(this, 'RenewalRemindersSchedule', {
+      schedule: Schedule.rate(Duration.hours(1)),
+      targets: [new LambdaFunction(renewals, { retryAttempts: 0 })],
+    });
+
+    // College runs (module `collegeTransport`): plans runs nightly, arms them, alerts on runs not
+    // started or missed and on silent bus phones, closes runs nobody ended. Due work comes from the
+    // sparse byDueTime index, so a quiet minute is a few reads.
+    const runMonitor = new NodejsFunction(this, 'RunMonitor', {
+      entry: `${props.platformPath}/services/notify/src/run-monitor.ts`,
+      runtime: Runtime.NODEJS_24_X,
+      architecture: Architecture.ARM_64,
+      memorySize: 256,
+      timeout: Duration.seconds(55),
+      environment: {
+        CORE_TABLE: data.core.tableName,
+        DEVICE_STATE_TABLE: data.deviceState.tableName,
+      },
+      logGroup: new LogGroup(this, 'RunMonitorLogs', { retention: RetentionDays.ONE_WEEK }),
+      bundling: { minify: true, sourceMap: true },
+    });
+    data.core.grantReadWriteData(runMonitor);
+    data.deviceState.grantReadData(runMonitor);
+    new Rule(this, 'RunMonitorSchedule', {
+      schedule: Schedule.rate(Duration.minutes(1)),
+      targets: [new LambdaFunction(runMonitor, { retryAttempts: 0 })],
+    });
+
     if (props.alarmTopic) {
       alarmOnErrors(this, notify, props.alarmTopic);
       alarmOnErrors(this, reports, props.alarmTopic);
+      alarmOnErrors(this, renewals, props.alarmTopic);
+      alarmOnErrors(this, runMonitor, props.alarmTopic);
       alarmOnDeadLetters(this, 'NotifyDeadLetters', deadLetters, props.alarmTopic);
     }
 

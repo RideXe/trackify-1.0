@@ -2,6 +2,8 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  ScanCommand,
+  TransactWriteCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
 import type {
@@ -11,8 +13,15 @@ import type {
   DutyStatus,
   IssueKind,
   PauseReason,
+  SystemAlertKind,
   WarningKind,
 } from '@trackify/domain';
+import {
+  toIndustries,
+  toModuleOverrides,
+  type Industry,
+  type ModuleOverrides,
+} from '@trackify/domain/industry';
 import { encodeTime, ulid } from 'ulid';
 import { devicePartitionKey, tenantPartitionKey } from './keys';
 import { updateItem } from './update-item';
@@ -28,6 +37,10 @@ export interface Organisation {
   plan?: string;
   /** How often vehicles sync unless a vehicle has its own setting. */
   trackerIntervalSeconds?: number;
+  /** Set by the platform owner; empty means general. Modules come from effectiveModules. */
+  industries?: Industry[];
+  /** Platform-owner changes on top of the industry presets. */
+  moduleOverrides?: ModuleOverrides;
 }
 
 export interface FleetAlert {
@@ -37,7 +50,7 @@ export interface FleetAlert {
   deviceName: string;
   entryId: string;
   type: ActivityType;
-  kind?: IssueKind | WarningKind;
+  kind?: IssueKind | WarningKind | SystemAlertKind;
   severity: AlertSeverity;
   status: 'open' | 'acknowledged';
   createdAt: number;
@@ -90,6 +103,42 @@ export class DynamoActivityStore {
       this.coreTable,
       { pk: tenantPartitionKey(tenantId), sk: 'META' },
       changes,
+    );
+    return attributes ? toOrganisation(attributes) : undefined;
+  }
+
+  /**
+   * Every organisation. Platform-owner tools only: a full table scan, never used by the API.
+   */
+  async listOrganisations(): Promise<Organisation[]> {
+    const organisations: Organisation[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    do {
+      const page = await this.client.send(
+        new ScanCommand({
+          TableName: this.coreTable,
+          FilterExpression: 'sk = :meta AND begins_with(pk, :tenant)',
+          ExpressionAttributeValues: { ':meta': 'META', ':tenant': 'TENANT#' },
+          ExclusiveStartKey: startKey,
+        }),
+      );
+      organisations.push(...(page.Items ?? []).map(toOrganisation));
+      startKey = page.LastEvaluatedKey;
+    } while (startKey);
+    return organisations.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Platform owner only (tools/org-modules); organisation admins cannot change industries. */
+  async setIndustries(
+    tenantId: string,
+    industries: Industry[],
+    moduleOverrides: ModuleOverrides,
+  ): Promise<Organisation | undefined> {
+    const attributes = await updateItem(
+      this.client,
+      this.coreTable,
+      { pk: tenantPartitionKey(tenantId), sk: 'META' },
+      { industries: toIndustries(industries), moduleOverrides: toModuleOverrides(moduleOverrides) },
     );
     return attributes ? toOrganisation(attributes) : undefined;
   }
@@ -164,6 +213,58 @@ export class DynamoActivityStore {
     return stored;
   }
 
+  /**
+   * An alert the server raises itself (renewals, odometer checks, college runs). `dedupeKey` makes
+   * it once-only: retries and repeated jobs never alert twice. Returns undefined when the same key
+   * was already used.
+   */
+  async createSystemAlert(
+    alert: Omit<FleetAlert, 'alertId' | 'status' | 'type' | 'entryId'> & { kind: SystemAlertKind },
+    dedupeKey: string,
+  ): Promise<FleetAlert | undefined> {
+    const stored: FleetAlert = {
+      ...alert,
+      type: 'system',
+      entryId: dedupeKey,
+      alertId: ulid(alert.createdAt),
+      status: 'open',
+    };
+    try {
+      await this.client.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: this.coreTable,
+                Item: {
+                  pk: `ALERTKEY#${alert.tenantId}#${dedupeKey}`,
+                  sk: 'KEY',
+                  alertId: stored.alertId,
+                  expiresAt: Math.floor(alert.createdAt / 1000) + 400 * 86_400,
+                },
+                ConditionExpression: 'attribute_not_exists(pk)',
+              },
+            },
+            {
+              Put: {
+                TableName: this.coreTable,
+                Item: {
+                  pk: tenantPartitionKey(alert.tenantId),
+                  sk: `ALERT#${stored.alertId}`,
+                  ...stored,
+                },
+              },
+            },
+          ],
+        }),
+      );
+      return stored;
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TransactionCanceledException') return undefined;
+      throw error;
+    }
+  }
+
   /** The most recent alerts, newest first, open and acknowledged alike. */
   async listAlerts(tenantId: string, limit = 100): Promise<FleetAlert[]> {
     const result = await this.client.send(
@@ -213,6 +314,8 @@ function toOrganisation(item: Record<string, unknown>): Organisation {
     plan: typeof item.plan === 'string' ? item.plan : undefined,
     trackerIntervalSeconds:
       typeof item.trackerIntervalSeconds === 'number' ? item.trackerIntervalSeconds : undefined,
+    industries: toIndustries(item.industries),
+    moduleOverrides: toModuleOverrides(item.moduleOverrides),
   };
 }
 

@@ -18,8 +18,8 @@
     "start": "npm start -w @trackify/mobile",
     "android": "npm run android -w @trackify/mobile -- --active-arch-only",
     "dashboard": "npm run dev -w @trackify/dashboard-web",
-    "lint": "eslint --max-warnings 0 .",
-    "lint:fix": "eslint --fix --max-warnings 0 .",
+    "lint": "node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js --max-warnings 0 .",
+    "lint:fix": "node --max-old-space-size=6144 node_modules/eslint/bin/eslint.js --fix --max-warnings 0 .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "npm run typecheck --workspaces --if-present",
@@ -31,12 +31,12 @@
     "@eslint/js": "10.0.1",
     "@types/aws-lambda": "8.10.163",
     "@types/node": "24.13.4",
-    "eslint": "10.10.0",
+    "eslint": "10.16.0",
     "eslint-config-prettier": "10.1.8",
     "esbuild": "0.28.2",
     "prettier": "3.9.6",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.70.0",
-    "vitest": "4.1.11"
+    "typescript-eslint": "8.74.0",
+    "vitest": "4.1.12"
   }
 }

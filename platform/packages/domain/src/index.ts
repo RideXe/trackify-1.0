@@ -3,3 +3,7 @@ export * from './event';
 export * from './vehicle';
 export * from './activity';
 export * from './notification';
+export * from './industry';
+export * from './documents';
+export * from './odometer';
+export * from './college';

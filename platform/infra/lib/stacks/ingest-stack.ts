@@ -64,7 +64,8 @@ export class IngestStack extends Stack {
     props.data.positions.grantWriteData(processor);
     // Processing reads each vehicle's previous state before writing the new one.
     props.data.deviceState.grantReadWriteData(processor);
-    props.data.core.grantReadData(processor);
+    // Read: fleet settings. Write: college runs move on with each position, and their alerts.
+    props.data.core.grantReadWriteData(processor);
     props.data.events.grantWriteData(processor);
     props.data.trips.grantWriteData(processor);
     props.data.dailyStats.grantWriteData(processor);

@@ -26,6 +26,7 @@ deploy anything. Output is ignored under `infra/cdk.out/`.
 ## Navigation
 
 - [Plan and delivery gates](docs/PLAN.md)
+- [Industry modules: cab and college packs](docs/industry-modules-plan.md)
 - [Web, mobile, backend, and tracker deployment](docs/deployment-architecture.md)
 - [Draft data access patterns](docs/data-access-patterns.md)
 - [Cost model and assumptions](docs/cost-model.md)

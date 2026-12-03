@@ -30,6 +30,8 @@ export { default as OctagonAlert } from 'lucide-react-native/icons/octagon-alert
 export { default as Package } from 'lucide-react-native/icons/package';
 export { default as PhoneCall } from 'lucide-react-native/icons/phone-call';
 export { default as Play } from 'lucide-react-native/icons/play';
+export { default as Bus } from 'lucide-react-native/icons/bus';
+export { default as QrCode } from 'lucide-react-native/icons/qr-code';
 export { default as Route } from 'lucide-react-native/icons/route';
 export { default as ScanLine } from 'lucide-react-native/icons/scan-line';
 export { default as Send } from 'lucide-react-native/icons/send';

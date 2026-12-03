@@ -82,6 +82,7 @@ const typeIcons: Record<ActivityEntry['type'], LucideIcon> = {
   check: ClipboardCheck,
   warning: Smartphone,
   message: Send,
+  system: BellRing,
 };
 
 /** Ready-made alerts; the wording is what the driver reads in the app. */

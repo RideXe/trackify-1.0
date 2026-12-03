@@ -53,6 +53,10 @@ function store(role: 'admin' | 'dispatcher' | 'viewer' = 'admin', groupIds: stri
     positions: vi.fn().mockResolvedValue([{ fixTime: 1 }]),
     events: vi.fn().mockResolvedValue([]),
     trips: vi.fn().mockResolvedValue([]),
+    setRoadLegal: vi.fn().mockResolvedValue(true),
+    positionsWindow: vi.fn().mockResolvedValue([]),
+    deviceState: vi.fn().mockResolvedValue(undefined),
+    reviewTrip: vi.fn().mockResolvedValue({ tripId: 'trip-1', reviewedAt: 1 }),
     dailyStats: vi.fn().mockResolvedValue([]),
     tenantEvents: vi.fn().mockResolvedValue([]),
     createCommand: vi.fn().mockResolvedValue({ commandId: 'command-1' }),
@@ -707,5 +711,191 @@ describe('sync intervals and plans', () => {
         JSON.parse(result.body) as { items: Array<{ effectiveTrackerIntervalSeconds: number }> }
       ).items.map((item) => item.effectiveTrackerIntervalSeconds),
     ).toEqual([30, 60]);
+  });
+});
+
+describe('industries and modules', () => {
+  const activityFor = (organisation: Record<string, unknown>) => ({
+    ...activityStore(),
+    organisation: vi
+      .fn()
+      .mockResolvedValue({ tenantId: 'tenant-a', name: 'Acme', ...organisation }),
+  });
+
+  it('tells the dashboard which modules the organisation has', async () => {
+    const handler = createHandler(
+      store(),
+      undefined,
+      undefined,
+      activityFor({ industries: ['collegeTransport'] }),
+      photos,
+    );
+    expect(JSON.parse((await handler(event('GET', '/me'))).body)).toMatchObject({
+      industries: ['collegeTransport'],
+      modules: ['documents', 'collegeTransport', 'studentAccess'],
+    });
+    expect(JSON.parse((await handler(event('GET', '/organisation'))).body)).toMatchObject({
+      modules: ['documents', 'collegeTransport', 'studentAccess'],
+    });
+  });
+
+  it('treats organisations without industries as general', async () => {
+    const handler = createHandler(store(), undefined, undefined, activityFor({}), photos);
+    expect(JSON.parse((await handler(event('GET', '/me'))).body)).toMatchObject({
+      industries: [],
+      modules: ['documents'],
+    });
+  });
+
+  it('never lets an organisation admin change industries', async () => {
+    const activity = activityFor({});
+    const handler = createHandler(store(), undefined, undefined, activity, photos);
+    await handler(
+      eventWithBody('PATCH', '/organisation', { name: 'Acme', industries: ['cabOperator'] }),
+    );
+    for (const [, changes] of activity.updateOrganisation.mock.calls as Array<[string, object]>)
+      expect(changes).not.toHaveProperty('industries');
+  });
+});
+
+describe('trip review', () => {
+  const trip = (tripId: string, extra: Record<string, unknown> = {}) => ({
+    tripId,
+    startTime: 1_000,
+    endTime: 2_000,
+    distanceM: 500,
+    maxSpeedKmh: 30,
+    ...extra,
+  });
+
+  it('lists review state and filters trips that still need a look', async () => {
+    const dependencies = store();
+    dependencies.trips.mockResolvedValue([
+      trip('ok'),
+      trip('flagged', { needsReview: true, reviewReasons: ['gpsJumps'] }),
+      trip('checked', { needsReview: true, reviewedAt: 5, reviewedBy: 'a@b.c' }),
+    ]);
+    const handler = createHandler(dependencies);
+    const list = async (status?: string) =>
+      (
+        JSON.parse(
+          (
+            await handler({
+              ...event('GET', '/trips'),
+              queryStringParameters: status ? { status } : {},
+            })
+          ).body,
+        ) as { items: Array<{ tripId: string; reviewReasons: string[] }> }
+      ).items.map((item) => item.tripId);
+    expect(await list()).toEqual(['ok', 'flagged', 'checked']);
+    expect(await list('needsReview')).toEqual(['flagged']);
+    expect(await list('reviewed')).toEqual(['checked']);
+    const bad = await handler({
+      ...event('GET', '/trips'),
+      queryStringParameters: { status: 'weird' },
+    });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('lets dispatchers mark a trip checked, with an optional note', async () => {
+    const dependencies = store('dispatcher');
+    const result = await createHandler(dependencies)(
+      eventWithBody('POST', '/trips/device-1/1000/trip-1/review', { note: 'Tunnel, fine' }),
+    );
+    expect(result.statusCode).toBe(200);
+    expect(dependencies.reviewTrip).toHaveBeenCalledWith(
+      'tenant-a',
+      'device-1',
+      1000,
+      'trip-1',
+      expect.objectContaining({ reviewedBy: 'user-1', reviewNote: 'Tunnel, fine' }),
+    );
+  });
+
+  it('refuses viewers, unknown vehicles and missing trips', async () => {
+    const viewer = await createHandler(store('viewer'))(
+      eventWithBody('POST', '/trips/device-1/1000/trip-1/review', {}),
+    );
+    expect(viewer.statusCode).toBe(403);
+    const noDevice = store();
+    noDevice.getDevice.mockResolvedValue(undefined);
+    expect(
+      (
+        await createHandler(noDevice)(
+          eventWithBody('POST', '/trips/device-9/1000/trip-1/review', {}),
+        )
+      ).statusCode,
+    ).toBe(404);
+    const noTrip = store();
+    noTrip.reviewTrip.mockResolvedValue(undefined);
+    expect(
+      (await createHandler(noTrip)(eventWithBody('POST', '/trips/device-1/1000/x/review', {})))
+        .statusCode,
+    ).toBe(404);
+  });
+});
+
+describe('fleet trips from the month index', () => {
+  it('reads the whole fleet with one index query instead of every vehicle', async () => {
+    const dependencies = {
+      ...store(),
+      tenantTrips: vi.fn().mockResolvedValue({
+        items: [
+          {
+            tripId: 't1',
+            deviceId: 'device-1',
+            startTime: 2,
+            endTime: 3,
+            distanceM: 10,
+            maxSpeedKmh: 5,
+          },
+          {
+            tripId: 't2',
+            deviceId: 'removed',
+            startTime: 1,
+            endTime: 2,
+            distanceM: 10,
+            maxSpeedKmh: 5,
+          },
+        ],
+        truncated: false,
+      }),
+    };
+    dependencies.listDevices.mockResolvedValue([{ deviceId: 'device-1', name: 'Van' }]);
+    const body = JSON.parse((await createHandler(dependencies)(event('GET', '/trips'))).body) as {
+      items: Array<{ tripId: string; deviceName?: string }>;
+    };
+    expect(dependencies.tenantTrips).toHaveBeenCalledTimes(1);
+    expect(dependencies.trips).not.toHaveBeenCalled();
+    expect(body.items.map((item) => [item.tripId, item.deviceName])).toEqual([
+      ['t1', 'Van'],
+      ['t2', undefined],
+    ]);
+  });
+
+  it('hides other groups’ trips from group-limited users', async () => {
+    const dependencies = {
+      ...store('viewer', ['north']),
+      tenantTrips: vi.fn().mockResolvedValue({
+        items: [
+          {
+            tripId: 't1',
+            deviceId: 'other',
+            startTime: 1,
+            endTime: 2,
+            distanceM: 1,
+            maxSpeedKmh: 1,
+          },
+        ],
+        truncated: false,
+      }),
+    };
+    dependencies.listDevices.mockResolvedValue([
+      { deviceId: 'mine', name: 'Mine', groupId: 'north' },
+    ]);
+    const body = JSON.parse((await createHandler(dependencies)(event('GET', '/trips'))).body) as {
+      items: unknown[];
+    };
+    expect(body.items).toEqual([]);
   });
 });

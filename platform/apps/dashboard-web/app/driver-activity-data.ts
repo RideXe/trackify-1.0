@@ -4,6 +4,7 @@ import type {
   FleetAlert,
   IssueKind,
   PauseReason,
+  SystemAlertKind,
   WarningKind,
 } from '@trackify/api-client';
 import { noGpsSince, statusLabels, vehicleStatus } from './fleet-map-data';
@@ -21,6 +22,20 @@ export const issueLabels: Record<IssueKind, string> = {
   accident: 'Accident',
   traffic: 'Traffic / delay',
   other: 'Other issue',
+};
+
+export const systemAlertLabels: Record<SystemAlertKind, string> = {
+  'document-expiring': 'Document expiring',
+  'document-expired': 'Document expired',
+  'service-due': 'Service due',
+  'km-mismatch': "Km don't match",
+  'run-not-started': 'Run not started',
+  'run-late': 'Bus running late',
+  'stop-skipped': 'Stop skipped',
+  'route-deviation': 'Bus off its route',
+  'run-phone-offline': 'Bus phone stopped tracking',
+  'run-missed': 'Run missed',
+  'run-auto-started': 'Run started automatically',
 };
 
 export const warningLabels: Record<WarningKind, string> = {
@@ -178,6 +193,12 @@ export function describeActivity(entry: ActivityEntry): {
         }`,
         tone: 'info',
       };
+    case 'system':
+      return {
+        title: entry.kind ? systemAlertLabels[entry.kind as SystemAlertKind] : 'Alert',
+        detail: entry.note,
+        tone: 'warning',
+      };
   }
 }
 
@@ -206,6 +227,8 @@ export function alertTitle(alert: Pick<FleetAlert, 'type' | 'kind'>): string {
     return alert.kind ? issueLabels[alert.kind as IssueKind] : 'Issue reported';
   if (alert.type === 'warning')
     return alert.kind ? warningLabels[alert.kind as WarningKind] : 'Phone warning';
+  if (alert.type === 'system')
+    return alert.kind ? systemAlertLabels[alert.kind as SystemAlertKind] : 'Alert';
   return 'Alert';
 }
 

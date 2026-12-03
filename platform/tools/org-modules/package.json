@@ -1,0 +1,19 @@
+{
+  "name": "@trackify/org-modules",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Platform-owner tool: list organisations and set their industries and module overrides",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@trackify/data": "0.1.0",
+    "@trackify/domain": "0.1.0"
+  },
+  "devDependencies": {
+    "tsx": "4.23.13"
+  }
+}

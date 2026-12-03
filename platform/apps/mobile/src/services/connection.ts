@@ -1,3 +1,4 @@
+import { endQueuedFor, mergeDutyState } from './odometer';
 import TrackifyLocation from '../native/NativeTrackifyLocation';
 import { fetchPhoneSettings, type PhoneSettings } from './phone-api';
 import * as SecureStore from './secure-store';
@@ -51,15 +52,22 @@ export async function connectWithCode(code: string): Promise<TrackerConfig> {
 }
 
 /** What the administrator set in the dashboard, copied onto the phone. */
-export function applySettings(settings: PhoneSettings) {
+export async function applySettings(settings: PhoneSettings) {
+  const pendingEnd = await endQueuedFor(settings.openDutyTrip?.clientId);
   return updateTrackerConfig((current) => ({
     ...current,
+    odometerRequired: settings.odometerRequired === true,
+    college: settings.college,
+    ...mergeDutyState(current, settings, pendingEnd),
     name: settings.vehicleName,
     organisation: settings.organisation,
     dispatcherPhone: settings.dispatcherPhone,
     driverName: settings.driverName,
     intervalSeconds: settings.trackerIntervalSeconds,
     pauseLimitMinutes: settings.pauseLimitMinutes,
+    modules: settings.modules,
+    roadLegal: settings.roadLegal !== false,
+    roadLegalReasons: settings.roadLegalReasons ?? [],
   }));
 }
 

@@ -6,6 +6,8 @@ import {
   CognitoIdentityProviderClient,
 } from '@aws-sdk/client-cognito-identity-provider';
 import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
@@ -119,6 +121,79 @@ export class SnsNotifier implements Notifier {
       }),
     );
   }
+}
+
+/** Vehicle documents and service invoices (module `documents`). Private; presigned both ways. */
+export interface VehicleFileStore {
+  /** A 10-minute URL the browser PUTs one file of this type to. */
+  uploadUrl(key: string, contentType: string): Promise<string>;
+  /** Size and type of an uploaded file; undefined when there is none. */
+  head(key: string): Promise<{ sizeBytes: number; contentType?: string } | undefined>;
+  /** Moves a confirmed upload out of pending/, where S3 deletes leftovers after a day. */
+  move(from: string, to: string): Promise<void>;
+  remove(key: string): Promise<void>;
+  /** A 5-minute download link, saved under the original file name. */
+  viewUrl(key: string, fileName?: string): Promise<string>;
+}
+
+export class S3VehicleFileStore implements VehicleFileStore {
+  constructor(
+    private readonly client: S3Client,
+    private readonly bucket: string,
+  ) {}
+
+  uploadUrl(key: string, contentType: string) {
+    return getSignedUrl(
+      this.client,
+      new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: contentType }),
+      { expiresIn: 600 },
+    );
+  }
+
+  async head(key: string) {
+    try {
+      const result = await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+      return { sizeBytes: result.ContentLength ?? 0, contentType: result.ContentType };
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'NotFound' || error.name === 'NoSuchKey'))
+        return undefined;
+      throw error;
+    }
+  }
+
+  async move(from: string, to: string) {
+    await this.client.send(
+      new CopyObjectCommand({
+        Bucket: this.bucket,
+        Key: to,
+        CopySource: `${this.bucket}/${encodeURIComponent(from).replace(/%2F/g, '/')}`,
+      }),
+    );
+    await this.remove(from);
+  }
+
+  async remove(key: string) {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+  }
+
+  viewUrl(key: string, fileName?: string) {
+    const safeName = fileName?.replace(/[^\w .()-]/g, '_').slice(0, 100);
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({
+        Bucket: this.bucket,
+        Key: key,
+        ...(safeName && { ResponseContentDisposition: `inline; filename="${safeName}"` }),
+      }),
+      { expiresIn: 300 },
+    );
+  }
+}
+
+export function vehicleFileStoreFromEnv(bucket: string) {
+  return new S3VehicleFileStore(new S3Client({}), bucket);
 }
 
 export function photoStoreFromEnv(bucket: string) {

@@ -15,6 +15,7 @@ import { DashboardAssetsStack } from '../lib/stacks/dashboard-assets-stack';
 import { OperationsStack } from '../lib/stacks/operations-stack';
 import { ArchiveStack } from '../lib/stacks/archive-stack';
 import { NotificationStack } from '../lib/stacks/notification-stack';
+import { StudentWafStack } from '../lib/stacks/student-waf-stack';
 
 const app = new App();
 const config = loadConfig((key) => app.node.tryGetContext(key));
@@ -96,8 +97,19 @@ const notifications = new NotificationStack(app, `Trackify-${config.envName}-Not
   alarmTopic,
   tags,
 });
+// Prod: the student page's firewall. CloudFront web ACLs must be in us-east-1.
+const studentWaf =
+  config.envName === 'prod'
+    ? new StudentWafStack(app, `Trackify-${config.envName}-StudentWaf`, {
+        env: { account: config.account, region: 'us-east-1' },
+        description: 'Trackify student page firewall (CloudFront)',
+        crossRegionReferences: true,
+        tags,
+      })
+    : undefined;
 const api = new ApiStack(app, `Trackify-${config.envName}-Api`, {
   env: { account: config.account, region: config.region },
+  ...(studentWaf && { crossRegionReferences: true, studentWebAclArn: studentWaf.webAclArn }),
   config,
   data,
   identity,

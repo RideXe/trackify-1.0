@@ -162,3 +162,146 @@ describe('fleet processing', () => {
     expect(batchGets(linked)).toBe(1);
   });
 });
+
+describe('fleet processing: trip quality', () => {
+  it('counts an impossible jump against the trip in progress', async () => {
+    const state = {
+      fixTime: 1_000,
+      latitude: 12.97,
+      longitude: 77.59,
+      odometerM: 0,
+      motion: true,
+      geofencesInside: [],
+      trip: {
+        tripId: 't',
+        startTime: 0,
+        startLatitude: 12.97,
+        startLongitude: 77.59,
+        distanceM: 0,
+        maxSpeedKmh: 30,
+      },
+    };
+    const db = client({ state });
+    // Chennai two seconds after Bengaluru: rejected.
+    const jump = { ...position(3_000), latitude: 13.0827, longitude: 80.2707 };
+    const result = await new DynamoFleetProcessingStore(db.client, tables).process(jump);
+    expect(result.skipped).toBeDefined();
+    expect(db.updates).toContainEqual({ ':zero': 0, ':one': 1 });
+  });
+
+  it('marks completed trips that need a look and keeps the reasons', async () => {
+    const state = {
+      fixTime: 1_000,
+      latitude: 12.97,
+      longitude: 77.59,
+      odometerM: 0,
+      motion: false,
+      geofencesInside: [],
+      trip: {
+        tripId: 't',
+        startTime: 0,
+        startLatitude: 12.96,
+        startLongitude: 77.59,
+        distanceM: 5_000,
+        maxSpeedKmh: 40,
+        stoppedAt: 1_000,
+        stopLatitude: 12.97,
+        stopLongitude: 77.59,
+        rejectedFixes: 1,
+      },
+    };
+    const db = client({ state });
+    await new DynamoFleetProcessingStore(db.client, tables).process(position(1_000 + 6 * 60_000));
+    const trip = db.writes.find((item) => item.tripId === 't' && 'endTime' in item);
+    expect(trip?.needsReview).toBe(true);
+    expect(trip?.reviewReasons).toContain('gpsJumps');
+  });
+});
+
+describe('fleet processing: college runs', () => {
+  const liveRun = {
+    runId: '2026-12-04#morning#r7',
+    routeId: 'r7',
+    routeName: 'Route 7',
+    date: '2026-12-04',
+    shift: 'morning',
+    deviceId: DEVICE,
+    status: 'live',
+    scheduledStart: 0,
+    scheduledEnd: 3_600_000,
+    stops: [
+      {
+        stopId: 's1',
+        name: 'Stop 1',
+        latitude: 12.97,
+        longitude: 77.59,
+        radiusM: 100,
+        time: '07:40',
+        plannedAt: 500,
+        state: 'pending',
+      },
+      {
+        stopId: 's2',
+        name: 'Stop 2',
+        latitude: 12.99,
+        longitude: 77.59,
+        radiusM: 100,
+        time: '07:48',
+        plannedAt: 900,
+        state: 'pending',
+      },
+    ],
+  };
+
+  it('marks the stop the bus reached and keeps the run on the vehicle', async () => {
+    const db = client({ device: { name: 'Bus 7', activeRun: liveRun } });
+    await new DynamoFleetProcessingStore(db.client, tables).process(position(1_000));
+    // Vehicle activeRun updated, then the run item gets the new stop states.
+    expect(db.updates.some((values) => values[':id'] === liveRun.runId)).toBe(true);
+    const runWrite = db.updates.find((values) => Array.isArray(values[':stops']));
+    expect((runWrite?.[':stops'] as Array<{ state: string }>)[0]?.state).toBe('arrived');
+  });
+
+  it('never fails the position when the run step fails', async () => {
+    const db = client({ device: { activeRun: { ...liveRun, stops: 'broken' } } });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = await new DynamoFleetProcessingStore(db.client, tables).process(position(1_000));
+    expect(result.duplicate).toBe(false);
+    errors.mockRestore();
+  });
+});
+
+describe('fleet processing: phone left the vehicle', () => {
+  it('flags a trip during which the phone said it left the vehicle', async () => {
+    const state = {
+      fixTime: 1_000,
+      latitude: 12.97,
+      longitude: 77.59,
+      odometerM: 0,
+      motion: false,
+      geofencesInside: [],
+      trip: {
+        tripId: 'left',
+        startTime: 0,
+        startLatitude: 12.96,
+        startLongitude: 77.59,
+        distanceM: 1_500,
+        maxSpeedKmh: 40,
+        stoppedAt: 1_000,
+        stopLatitude: 12.97,
+        stopLongitude: 77.59,
+      },
+    };
+    const db = client({ state });
+    const withWarning = {
+      send: (command: unknown) =>
+        command instanceof QueryCommand && command.input.ExpressionAttributeValues?.[':left']
+          ? Promise.resolve({ Items: [{ type: 'warning', kind: 'phone-left-vehicle' }] })
+          : db.client.send(command as never),
+    } as unknown as DynamoDBDocumentClient;
+    await new DynamoFleetProcessingStore(withWarning, tables).process(position(1_000 + 6 * 60_000));
+    const trip = db.writes.find((item) => item.tripId === 'left' && 'endTime' in item);
+    expect(trip?.needsReview).toBe(true);
+    expect(trip?.reviewReasons).toContain('phoneLeftVehicle');
+  });
+});

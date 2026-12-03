@@ -38,8 +38,27 @@ export const driverActivityTypes = [
   'warning',
 ] as const;
 export type DriverActivityType = (typeof driverActivityTypes)[number];
+/**
+ * Alerts the server raises on its own (renewals, odometer checks, college runs). They are never
+ * activity entries; only alerts use this type.
+ */
+export const systemAlertKinds = [
+  'document-expiring',
+  'document-expired',
+  'service-due',
+  'km-mismatch',
+  'run-not-started',
+  'run-late',
+  'stop-skipped',
+  'route-deviation',
+  'run-phone-offline',
+  'run-missed',
+  'run-auto-started',
+] as const;
+export type SystemAlertKind = (typeof systemAlertKinds)[number];
+
 /** Messages and driver changes are also entries, but only the dashboard creates them. */
-export type ActivityType = DriverActivityType | 'message' | 'driver-change';
+export type ActivityType = DriverActivityType | 'message' | 'driver-change' | 'system';
 
 export type DutyStatus = 'off' | 'on' | 'paused';
 

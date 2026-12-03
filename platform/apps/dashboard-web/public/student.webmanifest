@@ -1,0 +1,11 @@
+{
+  "name": "My college bus",
+  "short_name": "My bus",
+  "description": "See your college bus live and when it reaches your stop",
+  "start_url": "/b",
+  "scope": "/b",
+  "display": "standalone",
+  "background_color": "#F5F7FB",
+  "theme_color": "#155EEF",
+  "icons": [{ "src": "/icon.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }]
+}

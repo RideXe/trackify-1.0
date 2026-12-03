@@ -3,6 +3,7 @@
 import {
   Alert,
   Button,
+  Chip,
   CircularProgress,
   MenuItem,
   Paper,
@@ -15,14 +16,29 @@ import {
   planFastestIntervalSeconds,
   subscriptionPlans,
   trackerIntervals,
+  type Industry,
+  type Module,
   type Organisation,
   type SubscriptionPlan,
   type TrackifyClient,
 } from '@trackify/api-client';
-import { BadgeCheck, Building2, Clock3, MapPin } from 'lucide-react';
+import { BadgeCheck, Building2, Clock3, Factory, MapPin } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { intervalLabel } from './driver-activity-data';
 import { Panel, PanelHead } from './panel';
+
+export const industryNames: Record<Industry, string> = {
+  general: 'General fleet',
+  cabOperator: 'Cab operator',
+  collegeTransport: 'College transport',
+};
+
+export const moduleNames: Record<Module, string> = {
+  documents: 'Documents and renewals',
+  odometer: 'Odometer readings',
+  collegeTransport: 'College buses',
+  studentAccess: 'Student tracking page',
+};
 
 const planNames: Record<SubscriptionPlan, string> = {
   basic: 'Basic',
@@ -233,6 +249,24 @@ export function SettingsPage({ admin, client }: { admin: boolean; client: Tracki
         </Stack>
         <Typography color="text.secondary" sx={{ fontSize: 12 }}>
           To change your plan, contact Trackify support.
+        </Typography>
+      </Section>
+
+      <Section icon={<Factory size={18} />} title="Your industry">
+        <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+          {(organisation.industries?.length ? organisation.industries : ['general' as const]).map(
+            (industry) => (
+              <Chip key={industry} color="primary" label={industryNames[industry]} />
+            ),
+          )}
+        </Stack>
+        {!!organisation.modules?.length && (
+          <Typography color="text.secondary" sx={{ fontSize: 13 }}>
+            Includes: {organisation.modules.map((module) => moduleNames[module]).join(', ')}
+          </Typography>
+        )}
+        <Typography color="text.secondary" sx={{ fontSize: 12 }}>
+          To add an industry, contact Trackify support.
         </Typography>
       </Section>
 

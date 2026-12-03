@@ -70,6 +70,9 @@ import {
   timeAgo,
   vehicleStatus,
 } from './fleet-map-data';
+import { VehicleTrips } from './trips';
+import { VehicleDocumentsPanel } from './documents';
+import { BusQrPanel } from './runs';
 import { Panel, PanelHead, panelBorder, rowDivider, textButtonSx } from './panel';
 import { RouteHistory } from './route-history';
 import {
@@ -139,7 +142,19 @@ export function VehiclePage({
   onChanged,
   onDriversChanged,
   onRemoved,
+  onOpenTrips,
+  hasDocuments = false,
+  hasOdometer = false,
+  hasStudentAccess = false,
 }: {
+  /** College buses: show the student QR code. */
+  hasStudentAccess?: boolean;
+  /** The organisation has the odometer module. */
+  hasOdometer?: boolean;
+  /** Opens the fleet Trips page. */
+  onOpenTrips?: () => void;
+  /** The organisation has the documents module. */
+  hasDocuments?: boolean;
   device: Device;
   devices: Device[];
   /** Undefined while loading. */
@@ -322,6 +337,22 @@ export function VehiclePage({
                   />
                   {now.label}
                 </Box>
+                {hasDocuments && device.roadLegal === false && (
+                  <Box
+                    component="span"
+                    sx={{
+                      px: 1.1,
+                      py: 0.4,
+                      borderRadius: '20px',
+                      bgcolor: '#D92D20',
+                      fontSize: { xs: 11, sm: 12 },
+                      fontWeight: 700,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Not road-legal
+                  </Box>
+                )}
               </Stack>
               <Typography sx={{ mt: 0.4, fontSize: { xs: 11, sm: 12 }, opacity: 0.9 }}>
                 {vehicleIcons[vehicleType].label}
@@ -607,6 +638,16 @@ export function VehiclePage({
             onEdit={() => setEditOpen(true)}
             onPhoneSettings={() => setSettingsOpen(true)}
           />
+          <VehicleTrips client={client} deviceId={device.deviceId} onOpenTrips={onOpenTrips} />
+          {hasStudentAccess && <BusQrPanel admin={admin} client={client} device={device} />}
+          {hasDocuments && (
+            <VehicleDocumentsPanel
+              admin={admin}
+              client={client}
+              device={device}
+              onChanged={() => void onChanged()}
+            />
+          )}
         </Box>
       </Box>
 
@@ -657,6 +698,7 @@ export function VehiclePage({
         onClose={() => setEditOpen(false)}
         onRemove={admin ? () => void removeVehicle() : undefined}
         removeBusy={removeBusy}
+        hasOdometer={hasOdometer}
         onSaved={async () => {
           await onChanged();
           setEditOpen(false);
@@ -1159,6 +1201,11 @@ function AssignDriverDialog({
   );
 }
 
+function odometerChoice(device: Device): 'default' | 'on' | 'off' {
+  if (device.odometerRequired === undefined) return 'default';
+  return device.odometerRequired ? 'on' : 'off';
+}
+
 function EditDetailsDialog({
   open,
   device,
@@ -1166,8 +1213,11 @@ function EditDetailsDialog({
   onClose,
   onRemove,
   removeBusy = false,
+  hasOdometer = false,
   onSaved,
 }: {
+  /** Cab operators: whether this vehicle asks for odometer readings. */
+  hasOdometer?: boolean;
   open: boolean;
   device: Device;
   client: TrackifyClient;
@@ -1178,18 +1228,22 @@ function EditDetailsDialog({
   onSaved: () => Promise<void>;
 }) {
   const [form, setForm] = useState<DetailsForm>(() => detailsForm(device));
+  const [odometer, setOdometer] = useState(odometerChoice(device));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // Reset from the saved vehicle each time the dialog opens, not on every live position update.
   useEffect(() => {
     if (!open) return;
     setForm(detailsForm(device));
+    setOdometer(odometerChoice(device));
     setError('');
   }, [open]);
 
   async function save() {
     if (!form.name.trim()) return setError('Enter a vehicle name');
     const changes = detailChanges(device, form);
+    if (hasOdometer && odometer !== odometerChoice(device))
+      changes.odometerRequired = odometer === 'default' ? null : odometer === 'on';
     if (!Object.keys(changes).length) return onClose();
     setBusy(true);
     setError('');
@@ -1283,6 +1337,21 @@ function EditDetailsDialog({
             value={form.colour}
             slotProps={{ htmlInput: { maxLength: 40 } }}
           />
+          {hasOdometer && (
+            <TextField
+              disabled={busy}
+              fullWidth
+              helperText="The driver enters the reading with a photo at Start trip and End trip."
+              label="Odometer readings"
+              onChange={(event) => setOdometer(event.target.value as typeof odometer)}
+              select
+              value={odometer}
+            >
+              <MenuItem value="default">As usual for this type (cars and taxis ask)</MenuItem>
+              <MenuItem value="on">Always ask</MenuItem>
+              <MenuItem value="off">Never ask</MenuItem>
+            </TextField>
+          )}
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
       </DialogContent>

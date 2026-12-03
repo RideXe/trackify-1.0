@@ -1,3 +1,4 @@
+import type { Module } from '@trackify/api-client';
 import {
   defaultPauseLimitMinutes,
   defaultTrackerIntervalSeconds,
@@ -42,6 +43,30 @@ export interface TrackerConfig {
   connectedAt: number;
   /** Last time the background task fetched settings (sync interval) from the server. */
   settingsCheckedAt: number;
+  /** The organisation's modules, kept so module screens work offline. */
+  modules?: Module[];
+  /** False when insurance, PUC or permit has expired (module `documents`). */
+  roadLegal?: boolean;
+  roadLegalReasons?: string[];
+  /** Odometer readings (module `odometer`): Start trip and End trip are shown. */
+  odometerRequired?: boolean;
+  /** The last End trip reading; a new start cannot be lower. */
+  lastEndReadingKm?: number;
+  /** College bus (module `collegeTransport`): the run now or next, and the student QR link. */
+  college?: {
+    run?: {
+      runId: string;
+      routeName: string;
+      shift: string;
+      status: string;
+      scheduledStart: number;
+      scheduledEnd: number;
+      stops: Array<{ name: string; plannedAt: number; state: string }>;
+    };
+    busLink?: string;
+  };
+  /** The duty trip in progress, kept on the phone so End trip works offline. */
+  localDutyTrip?: { clientId: string; startTime: number; startKm: number };
 }
 
 export const defaultTrackerConfig: TrackerConfig = {

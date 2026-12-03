@@ -54,6 +54,11 @@ import {
   Radio,
   RefreshCw,
   Route,
+  FileText,
+  Bus,
+  MapPinned,
+  GraduationCap,
+  School,
   Search,
   Settings,
   Share2,
@@ -73,11 +78,18 @@ import {
   type DeviceState,
   type Driver,
   type FleetAlert,
+  hasModule,
   type LiveAlert,
+  type Membership,
+  type Module,
   type Tokens,
   type VehicleType,
 } from '@trackify/api-client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { withModules } from './nav-modules';
+import { DocumentsPage } from './documents';
+import { BusRoutesPage, CollegeSetupPage, StudentsPage } from './college-admin';
+import { RunsPage } from './runs';
 import QRCode from 'qrcode';
 import {
   overviewCounts,
@@ -120,13 +132,6 @@ interface PasswordChallenge {
   session: string;
 }
 
-interface Membership {
-  tenantId: string;
-  userId: string;
-  role: string;
-  email?: string;
-}
-
 interface DeviceInvitation {
   invitationId: string;
   code: string;
@@ -138,15 +143,22 @@ interface DeviceInvitation {
 
 type CreatedDevice = Device & { onboarding?: DeviceInvitation };
 
-/** An entry without a page is not built yet; it shows as disabled with a "Soon" tag. */
-const navItems: Array<{ label: string; icon: typeof Gauge; page?: NamedPage }> = [
+/**
+ * An entry without a page is not built yet; it shows as disabled with a "Soon" tag. An entry with a
+ * module only shows for organisations that have it (industries, see docs/industry-modules-plan.md).
+ */
+const navItems: Array<{ label: string; icon: typeof Gauge; page?: NamedPage; module?: Module }> = [
   { label: 'Overview', icon: Gauge, page: 'overview' },
   { label: 'Live map', icon: Map, page: 'live-map' },
   { label: 'Drivers', icon: IdCard, page: 'drivers' },
   { label: 'Alerts', icon: Bell, page: 'alerts' },
+  { label: "Today's runs", icon: Bus, page: 'runs', module: 'collegeTransport' },
+  { label: 'Routes and stops', icon: MapPinned, page: 'bus-routes', module: 'collegeTransport' },
+  { label: 'Students', icon: GraduationCap, page: 'students', module: 'collegeTransport' },
+  { label: 'College setup', icon: School, page: 'college', module: 'collegeTransport' },
+  { label: 'Trips', icon: Route, page: 'trips' },
+  { label: 'Documents', icon: FileText, page: 'documents', module: 'documents' },
   { label: 'Team', icon: Users },
-  // Not offered yet; the Trips page stays in the code for when it is.
-  { label: 'Trips', icon: Route },
 ];
 
 export default function FleetPage() {
@@ -339,13 +351,23 @@ export default function FleetPage() {
         ? ['Live map', 'Where every vehicle is right now']
         : view.page === 'trips'
           ? ['Trips', 'Completed journeys across all vehicles']
-          : view.page === 'alerts'
-            ? ['Alerts', 'SOS, driver reports and phone problems']
-            : view.page === 'settings'
-              ? ['Settings', 'Your company, location updates and plan']
-              : view.page === 'vehicle'
-                ? ['Vehicle details', 'Live status, driver and route history']
-                : ['Overview', 'Live operations and vehicle health'];
+          : view.page === 'documents'
+            ? ['Documents', 'Papers, service and renewal reminders']
+            : view.page === 'runs'
+              ? ["Today's runs", 'Every bus run, live']
+              : view.page === 'bus-routes'
+                ? ['Routes and stops', 'Where each bus goes and when']
+                : view.page === 'students'
+                  ? ['Students', 'Who rides which bus']
+                  : view.page === 'college'
+                    ? ['College setup', 'Campus gate, timings and rules']
+                    : view.page === 'alerts'
+                      ? ['Alerts', 'SOS, driver reports and phone problems']
+                      : view.page === 'settings'
+                        ? ['Settings', 'Your company, location updates and plan']
+                        : view.page === 'vehicle'
+                          ? ['Vehicle details', 'Live status, driver and route history']
+                          : ['Overview', 'Live operations and vehicle health'];
   const go = (next: View) => {
     setMobileNav(false);
     navigate(next);
@@ -357,6 +379,7 @@ export default function FleetPage() {
   const drawer = (
     <NavigationDrawer
       email={membership?.email}
+      modules={membership?.modules}
       page={view.page === 'vehicle' ? 'overview' : view.page}
       openAlerts={openAlerts}
       onNavigate={(page) => go({ page })}
@@ -514,6 +537,9 @@ export default function FleetPage() {
           />
         ) : view.page === 'trips' ? (
           <TripsPage
+            admin={admin}
+            canReview={membership?.role === 'admin' || membership?.role === 'dispatcher'}
+            hasOdometer={hasModule(membership?.modules, 'odometer')}
             client={client}
             devices={devices}
             onOpenVehicle={(deviceId) => go({ page: 'vehicle', deviceId })}
@@ -531,6 +557,20 @@ export default function FleetPage() {
             onDevicesChanged={loadFleet}
             onOpenVehicle={(deviceId) => go({ page: 'vehicle', deviceId })}
           />
+        ) : view.page === 'documents' && hasModule(membership?.modules, 'documents') ? (
+          <DocumentsPage
+            admin={admin}
+            client={client}
+            onOpenVehicle={(deviceId) => go({ page: 'vehicle', deviceId })}
+          />
+        ) : view.page === 'runs' && hasModule(membership?.modules, 'collegeTransport') ? (
+          <RunsPage canDispatch={membership?.role !== 'viewer'} client={client} devices={devices} />
+        ) : view.page === 'bus-routes' && hasModule(membership?.modules, 'collegeTransport') ? (
+          <BusRoutesPage admin={admin} client={client} devices={devices} />
+        ) : view.page === 'students' && hasModule(membership?.modules, 'collegeTransport') ? (
+          <StudentsPage admin={admin} client={client} />
+        ) : view.page === 'college' && hasModule(membership?.modules, 'collegeTransport') ? (
+          <CollegeSetupPage admin={admin} client={client} />
         ) : view.page === 'settings' ? (
           <SettingsPage admin={admin} client={client} />
         ) : view.page === 'drivers' ? (
@@ -555,6 +595,10 @@ export default function FleetPage() {
               admin={admin}
               client={client}
               canDispatch={membership?.role !== 'viewer'}
+              onOpenTrips={() => go({ page: 'trips' })}
+              hasDocuments={hasModule(membership?.modules, 'documents')}
+              hasOdometer={hasModule(membership?.modules, 'odometer')}
+              hasStudentAccess={hasModule(membership?.modules, 'studentAccess')}
               connection={(onClose) => (
                 <TrackerConnection
                   admin={admin}
@@ -616,6 +660,7 @@ export default function FleetPage() {
 
 function NavigationDrawer({
   email,
+  modules,
   page,
   openAlerts,
   onNavigate,
@@ -623,6 +668,7 @@ function NavigationDrawer({
   onSignOut,
 }: {
   email?: string;
+  modules?: Module[];
   page: NamedPage;
   openAlerts: number;
   onNavigate: (page: NamedPage) => void;
@@ -649,7 +695,7 @@ function NavigationDrawer({
         </Button>
       </Box>
       <List sx={{ px: 1.5, py: 0 }}>
-        {navItems.map(({ label, icon: Icon, page: target }) => {
+        {withModules(navItems, modules).map(({ label, icon: Icon, page: target }) => {
           const active = target === page;
           return (
             <ListItemButton

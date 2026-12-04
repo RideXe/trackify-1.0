@@ -7,7 +7,12 @@ import { ApiStack } from '../lib/stacks/api-stack';
 import { DataStack } from '../lib/stacks/data-stack';
 import { IdentityStack } from '../lib/stacks/identity-stack';
 
-const context = { env: 'dev', account: '123456789012', alertEmail: 'alerts@example.com' };
+const context = {
+  env: 'dev',
+  account: '123456789012',
+  alertEmail: 'alerts@example.com',
+  extraOrigins: 'https://feat-v1.example.amplifyapp.com',
+};
 
 let synthesized: Template | undefined;
 
@@ -68,7 +73,7 @@ describe('ApiStack', () => {
     });
     template.hasResourceProperties('AWS::ApiGatewayV2::Api', {
       CorsConfiguration: {
-        AllowOrigins: ['http://localhost:5173'],
+        AllowOrigins: ['http://localhost:5173', 'https://feat-v1.example.amplifyapp.com'],
       },
     });
     template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
@@ -159,5 +164,34 @@ describe('ApiStack route throttles', () => {
     for (const stage of Object.values(stages))
       for (const key of Object.keys(stage.Properties.RouteSettings ?? {}))
         expect(stage.DependsOn ?? []).toContain(idOf.get(key));
+  });
+});
+
+describe('ApiStack student page CORS', () => {
+  it('lets browsers send the student token and allows extra origins', () => {
+    synthesize().hasResourceProperties('AWS::ApiGatewayV2::Api', {
+      CorsConfiguration: Match.objectLike({
+        AllowHeaders: Match.arrayWith(['x-student-token']),
+        AllowOrigins: Match.arrayWith(['https://feat-v1.example.amplifyapp.com']),
+      }),
+    });
+  });
+
+  it('forwards Origin through CloudFront and keeps a live copy per site', () => {
+    const template = synthesize();
+    template.hasResourceProperties('AWS::CloudFront::OriginRequestPolicy', {
+      OriginRequestPolicyConfig: Match.objectLike({
+        HeadersConfig: Match.objectLike({
+          Headers: Match.arrayWith(['x-student-token', 'origin', 'access-control-request-headers']),
+        }),
+      }),
+    });
+    template.hasResourceProperties('AWS::CloudFront::CachePolicy', {
+      CachePolicyConfig: Match.objectLike({
+        ParametersInCacheKeyAndForwardedToOrigin: Match.objectLike({
+          HeadersConfig: { HeaderBehavior: 'whitelist', Headers: ['origin'] },
+        }),
+      }),
+    });
   });
 });

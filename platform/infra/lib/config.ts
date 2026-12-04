@@ -49,6 +49,11 @@ export interface EnvConfig {
   enableArchive: boolean;
   /** Browser origin used by Cognito callbacks and API CORS. */
   dashboardUrl: string;
+  /**
+   * More sites allowed to call the API from a browser (e.g. an Amplify branch build), from
+   * `-c extraOrigins=https://a.example,https://b.example`. Origins only: https, no path.
+   */
+  extraOrigins: string[];
   /** Globally unique prefix for the Cognito managed-login domain. */
   cognitoDomainPrefix: string;
   /** From-address for alert and report emails. Unset leaves the email channel off. */
@@ -141,6 +146,17 @@ export function loadConfig(readContext: ContextReader): EnvConfig {
   const sso = readSso(read, errors);
   if (geocoding === undefined) errors.push('geocoding must be true or false');
   const dashboardUrl = read('dashboardUrl') ?? 'http://localhost:5173';
+  const extraOriginsValue = read('extraOrigins');
+  const extraOrigins =
+    typeof extraOriginsValue === 'string'
+      ? extraOriginsValue
+          .split(',')
+          .map((origin) => origin.trim().replace(/\/$/, ''))
+          .filter(Boolean)
+      : [];
+  for (const origin of extraOrigins)
+    if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin))
+      errors.push(`extraOrigins: ${origin} must be an https origin with no path`);
   const cognitoDomainPrefix =
     read('cognitoDomainPrefix') ?? `trackify-${String(account)}-${String(envName)}`;
   if (enableGateway === undefined) errors.push('enableGateway must be true or false');
@@ -188,6 +204,7 @@ export function loadConfig(readContext: ContextReader): EnvConfig {
     allowLegacyPhoneIngest: allowLegacyPhoneIngest ?? false,
     enableArchive: enableArchive ?? false,
     dashboardUrl: dashboardUrl as string,
+    extraOrigins,
     cognitoDomainPrefix: cognitoDomainPrefix as string,
     emailSender: emailSender as string | undefined,
     geocoding: geocoding ?? false,

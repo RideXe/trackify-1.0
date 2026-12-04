@@ -20,6 +20,7 @@ describe('loadConfig', () => {
       allowLegacyPhoneIngest: false,
       enableArchive: false,
       dashboardUrl: 'http://localhost:5173',
+      extraOrigins: [],
       cognitoDomainPrefix: 'trackify-123456789012-dev',
       geocoding: false,
       sso: [],
@@ -159,5 +160,26 @@ describe('loadConfig', () => {
     );
     expect(config).toMatchObject({ geocoding: true, emailSender: 'alerts@fleet.example' });
     expect(() => loadConfig(contextOf({ ...REQUIRED, geocoding: 'maybe' }))).toThrow(/geocoding/);
+  });
+});
+
+describe('extra browser origins', () => {
+  it('reads a comma list of https origins, without trailing slashes', () => {
+    const config = loadConfig(
+      contextOf({
+        ...REQUIRED,
+        extraOrigins: 'https://feat-v1.d2psibrecnh42n.amplifyapp.com/, https://demo.example.com',
+      }),
+    );
+    expect(config.extraOrigins).toEqual([
+      'https://feat-v1.d2psibrecnh42n.amplifyapp.com',
+      'https://demo.example.com',
+    ]);
+    expect(loadConfig(contextOf(REQUIRED)).extraOrigins).toEqual([]);
+  });
+
+  it('refuses http origins and origins with a path', () => {
+    for (const extraOrigins of ['http://insecure.example.com', 'https://example.com/app'])
+      expect(() => loadConfig(contextOf({ ...REQUIRED, extraOrigins }))).toThrow('extraOrigins');
   });
 });

@@ -61,9 +61,16 @@ export class ApiStack extends Stack {
               dashboardUrl,
               'http://localhost:5173',
               ...(props.additionalBrowserOrigins ?? []),
+              ...props.config.extraOrigins,
             ]),
           ]
-        : [...new Set([dashboardUrl, ...(props.additionalBrowserOrigins ?? [])])];
+        : [
+            ...new Set([
+              dashboardUrl,
+              ...(props.additionalBrowserOrigins ?? []),
+              ...props.config.extraOrigins,
+            ]),
+          ];
     // Issue and fuel-receipt photos from driver phones. Private; reached only via presigned URLs.
     const photos = new Bucket(this, 'DriverPhotos', {
       blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
@@ -173,7 +180,8 @@ export class ApiStack extends Stack {
     this.api = new HttpApi(this, 'FleetApi', {
       corsPreflight: {
         allowOrigins: browserOrigins,
-        allowHeaders: ['authorization', 'content-type'],
+        // x-student-token: the student page's sign-in token (module `studentAccess`).
+        allowHeaders: ['authorization', 'content-type', 'x-student-token'],
         allowMethods: [
           CorsHttpMethod.GET,
           CorsHttpMethod.POST,
@@ -611,10 +619,14 @@ export class ApiStack extends Stack {
       protocolPolicy: OriginProtocolPolicy.HTTPS_ONLY,
     });
     const forwardStudent = new OriginRequestPolicy(this, 'StudentForward', {
+      // Origin and the preflight headers let API Gateway answer CORS for the student page.
       headerBehavior: OriginRequestHeaderBehavior.allowList(
         'x-student-token',
         'content-type',
         'cloudfront-viewer-address',
+        'origin',
+        'access-control-request-method',
+        'access-control-request-headers',
       ),
       queryStringBehavior: OriginRequestQueryStringBehavior.none(),
       cookieBehavior: OriginRequestCookieBehavior.none(),
@@ -624,7 +636,8 @@ export class ApiStack extends Stack {
       minTtl: Duration.seconds(0),
       defaultTtl: Duration.seconds(5),
       maxTtl: Duration.seconds(30),
-      headerBehavior: CacheHeaderBehavior.none(),
+      // One copy per site: the CORS answer names the site that asked, so sites must not share.
+      headerBehavior: CacheHeaderBehavior.allowList('origin'),
       queryStringBehavior: CacheQueryStringBehavior.none(),
       cookieBehavior: CacheCookieBehavior.none(),
       enableAcceptEncodingGzip: true,

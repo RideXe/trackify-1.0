@@ -22,6 +22,7 @@ describe('loadConfig', () => {
       dashboardUrl: 'http://localhost:5173',
       extraOrigins: [],
       cognitoDomainPrefix: 'trackify-123456789012-dev',
+      ownerConsoleUrl: 'http://localhost:5174',
       geocoding: false,
       sso: [],
       anomalyAlerts: { mode: 'none' },
@@ -181,5 +182,31 @@ describe('extra browser origins', () => {
   it('refuses http origins and origins with a path', () => {
     for (const extraOrigins of ['http://insecure.example.com', 'https://example.com/app'])
       expect(() => loadConfig(contextOf({ ...REQUIRED, extraOrigins }))).toThrow('extraOrigins');
+  });
+});
+
+describe('owner console origin', () => {
+  const prod = { ...REQUIRED, env: 'prod', dashboardUrl: 'https://fleet.example.com' };
+
+  it('defaults to the local console in dev and to nothing in prod', () => {
+    expect(loadConfig(contextOf(REQUIRED)).ownerConsoleUrl).toBe('http://localhost:5174');
+    expect(loadConfig(contextOf(prod)).ownerConsoleUrl).toBeUndefined();
+  });
+
+  it('reads an origin, without a trailing slash', () => {
+    expect(
+      loadConfig(contextOf({ ...prod, ownerConsoleUrl: 'https://owner.example.com/' }))
+        .ownerConsoleUrl,
+    ).toBe('https://owner.example.com');
+  });
+
+  it('requires https in prod and refuses paths', () => {
+    expect(() =>
+      loadConfig(contextOf({ ...prod, ownerConsoleUrl: 'http://owner.example.com' })),
+    ).toThrow('ownerConsoleUrl must use https in prod');
+    for (const ownerConsoleUrl of ['https://owner.example.com/app', 'owner.example.com', 42])
+      expect(() => loadConfig(contextOf({ ...REQUIRED, ownerConsoleUrl }))).toThrow(
+        'ownerConsoleUrl must be an http or https origin',
+      );
   });
 });

@@ -43,6 +43,7 @@ the CloudFront dashboard) is allowed, so the old `*.amplifyapp.com` address no l
 | Dashboard     | `https://track.bgthub.com` (Amplify app `d2psibrecnh42n`, branch `dev`)      |
 | Custom domain | `bgthub.com` DNS is at Hostinger; `track` is a CNAME to Amplify's CloudFront |
 | API           | `Trackify-dev-Api` stack output `ApiUrl`                                     |
+| Owner API     | `Trackify-dev-Owner` stack output `OwnerApiUrl` (owner console only)         |
 
 The `bgthub.com` root and `www` records point to a separate website on Vercel. Only the `track`
 subdomain belongs to Trackify, so never map the root or `www` in Amplify's custom-domain settings.
@@ -62,7 +63,15 @@ when it fires and again when it clears:
 | Operations    | Offline sweep errors                                                |
 
 Lambda error alarms fire at 3 or more failures in 5 minutes. Every API route is throttled at
-1,000 requests/s (burst 2,000), and the public driver-app download at 2/s.
+1,000 requests/s (burst 2,000), and the public driver-app download at 2/s. The owner API is
+throttled at 20 requests/s (burst 40).
+
+### Owner console identity
+
+`Trackify-<env>-Owner` holds the owner user pool (MFA required, no sign-up) and the owner API. Set
+`-c ownerConsoleUrl=https://…` to the owner console's address once it is hosted; in dev
+`http://localhost:5174` is always allowed. Create the first owner with `tools/owner-admin`. See
+[owner-console-plan.md](owner-console-plan.md).
 
 ## Amplify dashboard
 

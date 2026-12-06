@@ -52,3 +52,23 @@ export function tripMonthKeys(
     tenantMonthSk: `${String(trip.startTime).padStart(13, '0')}#${deviceId}#${trip.tripId}`,
   };
 }
+
+/**
+ * Owner-console data that belongs to no organisation (owners, plans, owner audit) lives in one
+ * Core-table partition. It is small (a handful of owners and plans), so one partition is fine.
+ * See docs/owner-console-plan.md, section 4.
+ */
+export const PLATFORM_PARTITION_KEY = 'PLATFORM';
+
+export function ownerSortKey(subject: string): string {
+  return `OWNER#${subject}`;
+}
+
+export function planSortKey(planId: string): string {
+  return `PLAN#${planId}`;
+}
+
+/** `id` is a ULID, so owner audit entries sort by time. */
+export function ownerAuditSortKey(id: string): string {
+  return `OWNERAUDIT#${id}`;
+}

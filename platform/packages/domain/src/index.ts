@@ -7,3 +7,4 @@ export * from './industry';
 export * from './documents';
 export * from './odometer';
 export * from './college';
+export * from './owner';

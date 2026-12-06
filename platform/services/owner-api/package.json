@@ -1,0 +1,15 @@
+{
+  "name": "@trackify/owner-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Owner console API: only the Trackify team (owner user pool) can call it",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@trackify/data": "0.1.0",
+    "@trackify/domain": "0.1.0"
+  }
+}

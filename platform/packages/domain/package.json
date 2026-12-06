@@ -11,7 +11,8 @@
     "./industry": "./src/industry.ts",
     "./documents": "./src/documents.ts",
     "./odometer": "./src/odometer.ts",
-    "./college": "./src/college.ts"
+    "./college": "./src/college.ts",
+    "./owner": "./src/owner.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",

@@ -20,3 +20,4 @@ export * from './announcement-store';
 export * from './document-store';
 export * from './odometer-store';
 export * from './college-store';
+export * from './owner-store';

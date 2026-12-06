@@ -16,6 +16,7 @@ import { OperationsStack } from '../lib/stacks/operations-stack';
 import { ArchiveStack } from '../lib/stacks/archive-stack';
 import { NotificationStack } from '../lib/stacks/notification-stack';
 import { StudentWafStack } from '../lib/stacks/student-waf-stack';
+import { OwnerStack } from '../lib/stacks/owner-stack';
 
 const app = new App();
 const config = loadConfig((key) => app.node.tryGetContext(key));
@@ -119,6 +120,17 @@ const api = new ApiStack(app, `Trackify-${config.envName}-Api`, {
   ingestQueue: ingest.queue,
   announcementsTopic: notifications.announcementsTopic,
   alarmTopic,
+  tags,
+});
+// Platform owners (the Trackify team): their own user pool and API, apart from customers.
+new OwnerStack(app, `Trackify-${config.envName}-Owner`, {
+  env: { account: config.account, region: config.region },
+  description: 'Trackify owner console: owner user pool (MFA required) and owner API',
+  config,
+  data,
+  identity,
+  platformPath,
+  terminationProtection: config.envName === 'prod',
   tags,
 });
 new DashboardAssetsStack(app, `Trackify-${config.envName}-DashboardAssets`, {

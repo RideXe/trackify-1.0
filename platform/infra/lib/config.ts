@@ -56,6 +56,11 @@ export interface EnvConfig {
   extraOrigins: string[];
   /** Globally unique prefix for the Cognito managed-login domain. */
   cognitoDomainPrefix: string;
+  /**
+   * Browser origin of the owner console (docs/owner-console-plan.md), the only site allowed to call
+   * OwnerApi. Defaults to the local console in dev; unset in prod until the console is hosted (#5).
+   */
+  ownerConsoleUrl?: string;
   /** From-address for alert and report emails. Unset leaves the email channel off. */
   emailSender?: string;
   /** Street addresses for trips and alerts via Amazon Location; billed per lookup, so opt-in. */
@@ -157,6 +162,7 @@ export function loadConfig(readContext: ContextReader): EnvConfig {
   for (const origin of extraOrigins)
     if (!/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin))
       errors.push(`extraOrigins: ${origin} must be an https origin with no path`);
+  const ownerConsoleUrl = readOwnerConsoleUrl(read, envName, errors);
   const cognitoDomainPrefix =
     read('cognitoDomainPrefix') ?? `trackify-${String(account)}-${String(envName)}`;
   if (enableGateway === undefined) errors.push('enableGateway must be true or false');
@@ -206,12 +212,37 @@ export function loadConfig(readContext: ContextReader): EnvConfig {
     dashboardUrl: dashboardUrl as string,
     extraOrigins,
     cognitoDomainPrefix: cognitoDomainPrefix as string,
+    ownerConsoleUrl,
     emailSender: emailSender as string | undefined,
     geocoding: geocoding ?? false,
     sso,
     anomalyAlerts,
     switches,
   };
+}
+
+/**
+ * An origin only (CORS compares origins), so a trailing slash is dropped and a path refused.
+ * Production must use https: the console handles owner tokens.
+ */
+function readOwnerConsoleUrl(
+  read: ContextReader,
+  envName: unknown,
+  errors: string[],
+): string | undefined {
+  const value =
+    read('ownerConsoleUrl') ?? (envName === 'dev' ? 'http://localhost:5174' : undefined);
+  if (value === undefined) return undefined;
+  const origin = typeof value === 'string' ? value.trim().replace(/\/$/, '') : '';
+  if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin)) {
+    errors.push('ownerConsoleUrl must be an http or https origin with no path');
+    return undefined;
+  }
+  if (envName === 'prod' && !origin.startsWith('https://')) {
+    errors.push('ownerConsoleUrl must use https in prod');
+    return undefined;
+  }
+  return origin;
 }
 
 /**

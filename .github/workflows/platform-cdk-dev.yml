@@ -1,0 +1,254 @@
+# CDK diff and dev deploy, signed in to AWS through GitHub OIDC: no AWS keys are stored anywhere.
+#
+# - Pull requests into feat/v1 that touch platform/ get a `cdk diff` of every dev stack in the job
+#   summary. They never deploy.
+# - "Run workflow" (workflow_dispatch) runs a diff, or a deploy of one stack. Deploys run in the
+#   GitHub Environment `dev`, where approval rules and branch limits are set.
+#
+# One-time setup:
+#   - Secret AWS_CDK_DEV_ROLE_ARN: the deploy role. An IAM role trusting
+#     token.actions.githubusercontent.com for the subject repo:<owner>/<repo>:environment:dev,
+#     allowed to assume the CDK bootstrap roles (cdk-hnb659fds-*-<account>-ap-south-1).
+#   - Optional secret AWS_CDK_DEV_DIFF_ROLE_ARN: a read-only role for diffs, trusting
+#       repo:<owner>/<repo>:pull_request              (PR diffs)
+#       repo:<owner>/<repo>:ref:refs/heads/<branch>   (manual diffs)
+#     and allowed only to assume the bootstrap lookup role (cdk-hnb659fds-lookup-role-*), which
+#     reads templates (cloudformation:GetTemplate, DescribeStacks). Unreviewed pull request code
+#     then never holds a role that can deploy. Without it, diffs fall back to the deploy role, whose
+#     trust policy must then allow the two subjects above as well.
+#   - Variables CDK_DEV_ACCOUNT, CDK_DEV_ALERT_EMAIL, CDK_DEV_DASHBOARD_URL, and optionally
+#     CDK_DEV_OWNER_CONSOLE_URL. Put the secret and variables at repository level so the diff job
+#     (which has no environment) can read them; values set on the `dev` environment override them
+#     for deploys.
+
+name: Platform CDK (dev)
+
+on:
+  pull_request:
+    branches: [feat/v1]
+    paths: ['platform/**', '.github/workflows/platform-cdk-dev.yml']
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'diff shows changes; deploy applies them to dev'
+        type: choice
+        options: [diff, deploy]
+        default: diff
+      stack:
+        description: 'Stack to diff or deploy (Trackify-dev-...)'
+        type: string
+        default: Trackify-dev-Owner
+      exclusively:
+        description: 'Only this stack, not the stacks it depends on'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-south-1
+  CDK_DISABLE_CLI_TELEMETRY: 'true'
+
+jobs:
+  diff:
+    # Pull requests from forks get no OIDC token or secrets, so they are skipped, not failed.
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && inputs.action == 'diff')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Diffs only read, so a newer push to the same pull request replaces a running one.
+    concurrency:
+      group: cdk-dev-diff-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: CDK context
+        id: context
+        env:
+          ACCOUNT: ${{ vars.CDK_DEV_ACCOUNT }}
+          ALERT_EMAIL: ${{ vars.CDK_DEV_ALERT_EMAIL }}
+          DASHBOARD_URL: ${{ vars.CDK_DEV_DASHBOARD_URL }}
+          OWNER_CONSOLE_URL: ${{ vars.CDK_DEV_OWNER_CONSOLE_URL }}
+          # Pull requests diff every dev stack; a manual run diffs the stack it names.
+          STACK: ${{ github.event_name == 'pull_request' && '--all' || inputs.stack }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -n "$ACCOUNT" ]] || missing+=(CDK_DEV_ACCOUNT)
+          [[ -n "$ALERT_EMAIL" ]] || missing+=(CDK_DEV_ALERT_EMAIL)
+          [[ -n "$DASHBOARD_URL" ]] || missing+=(CDK_DEV_DASHBOARD_URL)
+          if (( ${#missing[@]} )); then
+            echo "::error::Set these GitHub variables first: ${missing[*]}"
+            exit 1
+          fi
+          # Typed by a person in the Run workflow form: only dev stack names get through.
+          if [[ "$STACK" != "--all" && ! "$STACK" =~ ^Trackify-dev-[A-Za-z0-9-]+$ ]]; then
+            echo "::error::stack must be a dev stack name like Trackify-dev-Owner (got '$STACK')"
+            exit 1
+          fi
+          # Same flags as the documented manual deploy (docs/deployment-architecture.md); without
+          # dashboardUrl the Identity and Api stacks would fall back to localhost.
+          args=(-c env=dev -c "account=$ACCOUNT" -c "region=$AWS_REGION"
+            -c "alertEmail=$ALERT_EMAIL" -c "dashboardUrl=$DASHBOARD_URL"
+            -c enableGateway=false -c allowLegacyPhoneIngest=false -c enableArchive=false)
+          [[ -z "$OWNER_CONSOLE_URL" ]] || args+=(-c "ownerConsoleUrl=$OWNER_CONSOLE_URL")
+          # Shell-quoted, so values with spaces or symbols reach CDK intact.
+          {
+            echo "stack=$STACK"
+            echo "args=$(printf '%q ' "${args[@]}")"
+          } >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # The read-only diff role when it is set up; otherwise the deploy role.
+          role-to-assume: ${{ secrets.AWS_CDK_DEV_DIFF_ROLE_ARN || secrets.AWS_CDK_DEV_ROLE_ARN }}
+          role-session-name: cdk-diff-${{ github.run_id }}
+          aws-region: ap-south-1
+      - name: Check the AWS account
+        env:
+          ACCOUNT: ${{ vars.CDK_DEV_ACCOUNT }}
+        run: |
+          signed_in=$(aws sts get-caller-identity --query Account --output text)
+          # A role from the wrong account would otherwise diff (or deploy) the wrong environment.
+          if [[ "$signed_in" != "$ACCOUNT" ]]; then
+            echo "::error::Signed in to account $signed_in, expected CDK_DEV_ACCOUNT ($ACCOUNT)"
+            exit 1
+          fi
+      - name: cdk diff
+        working-directory: platform/infra
+        env:
+          STACK: ${{ steps.context.outputs.stack }}
+          ARGS: ${{ steps.context.outputs.args }}
+        run: |
+          set -euo pipefail
+          eval "args=($ARGS)"
+          # --method template compares templates through the read-only lookup role; the default
+          # creates a CloudFormation change set, which needs the deploy role's write access. (It is
+          # the current spelling of --no-change-set, which this CDK version marks deprecated.)
+          npx cdk diff "$STACK" "${args[@]}" --method template --no-color --no-notices 2>&1 |
+            tee cdk-diff.txt
+          {
+            echo "### cdk diff: \`$STACK\`"
+            echo '```diff'
+            # The job summary holds at most 1 MiB.
+            head -c 900000 cdk-diff.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'deploy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Approval rules, allowed branches and environment values for dev live here.
+    environment: dev
+    # Two deploys must never run at once. A running deploy is never cancelled; note that GitHub
+    # keeps only the newest waiting run in a group, so a third request replaces a waiting second.
+    concurrency:
+      group: cdk-dev-deploy
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: CDK context
+        id: context
+        env:
+          ACCOUNT: ${{ vars.CDK_DEV_ACCOUNT }}
+          ALERT_EMAIL: ${{ vars.CDK_DEV_ALERT_EMAIL }}
+          DASHBOARD_URL: ${{ vars.CDK_DEV_DASHBOARD_URL }}
+          OWNER_CONSOLE_URL: ${{ vars.CDK_DEV_OWNER_CONSOLE_URL }}
+          STACK: ${{ inputs.stack }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -n "$ACCOUNT" ]] || missing+=(CDK_DEV_ACCOUNT)
+          [[ -n "$ALERT_EMAIL" ]] || missing+=(CDK_DEV_ALERT_EMAIL)
+          [[ -n "$DASHBOARD_URL" ]] || missing+=(CDK_DEV_DASHBOARD_URL)
+          if (( ${#missing[@]} )); then
+            echo "::error::Set these GitHub variables first: ${missing[*]}"
+            exit 1
+          fi
+          # Typed by a person in the Run workflow form: only one named dev stack gets through
+          # (no --all: a deploy changes one stack at a time).
+          if [[ ! "$STACK" =~ ^Trackify-dev-[A-Za-z0-9-]+$ ]]; then
+            echo "::error::stack must be a dev stack name like Trackify-dev-Owner (got '$STACK')"
+            exit 1
+          fi
+          # Same flags as the documented manual deploy (docs/deployment-architecture.md); without
+          # dashboardUrl the Identity and Api stacks would fall back to localhost.
+          args=(-c env=dev -c "account=$ACCOUNT" -c "region=$AWS_REGION"
+            -c "alertEmail=$ALERT_EMAIL" -c "dashboardUrl=$DASHBOARD_URL"
+            -c enableGateway=false -c allowLegacyPhoneIngest=false -c enableArchive=false)
+          [[ -z "$OWNER_CONSOLE_URL" ]] || args+=(-c "ownerConsoleUrl=$OWNER_CONSOLE_URL")
+          # Shell-quoted, so values with spaces or symbols reach CDK intact.
+          {
+            echo "stack=$STACK"
+            echo "args=$(printf '%q ' "${args[@]}")"
+          } >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CDK_DEV_ROLE_ARN }}
+          role-session-name: cdk-deploy-${{ github.run_id }}
+          aws-region: ap-south-1
+      - name: Check the AWS account
+        env:
+          ACCOUNT: ${{ vars.CDK_DEV_ACCOUNT }}
+        run: |
+          signed_in=$(aws sts get-caller-identity --query Account --output text)
+          # A role from the wrong account would otherwise diff (or deploy) the wrong environment.
+          if [[ "$signed_in" != "$ACCOUNT" ]]; then
+            echo "::error::Signed in to account $signed_in, expected CDK_DEV_ACCOUNT ($ACCOUNT)"
+            exit 1
+          fi
+      # The diff goes into the summary first, so the run records exactly what was applied.
+      - name: cdk diff
+        working-directory: platform/infra
+        env:
+          STACK: ${{ steps.context.outputs.stack }}
+          ARGS: ${{ steps.context.outputs.args }}
+        run: |
+          set -euo pipefail
+          eval "args=($ARGS)"
+          npx cdk diff "$STACK" "${args[@]}" --no-color --no-notices 2>&1 | tee cdk-diff.txt
+          {
+            echo "### cdk diff: \`$STACK\`"
+            echo '```diff'
+            # The job summary holds at most 1 MiB.
+            head -c 900000 cdk-diff.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: cdk deploy
+        working-directory: platform/infra
+        env:
+          STACK: ${{ steps.context.outputs.stack }}
+          ARGS: ${{ steps.context.outputs.args }}
+          EXCLUSIVELY: ${{ inputs.exclusively }}
+        run: |
+          set -euo pipefail
+          eval "args=($ARGS)"
+          [[ "$EXCLUSIVELY" != "true" ]] || args+=(--exclusively)
+          # No prompt in CI: approval happens on the `dev` environment before this job starts.
+          npx cdk deploy "$STACK" "${args[@]}" --require-approval never --no-color --no-notices
